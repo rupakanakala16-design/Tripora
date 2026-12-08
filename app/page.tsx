@@ -1,57 +1,24 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useCallback } from "react";
 import Image from "next/image";
+import Link from "next/link";
 import AgraDestinationExplorer from "./components/AgraDestinationExplorer";
+import CustomerAccountMenu from "./components/CustomerAccountMenu";
+import ItineraryDayCard from "./components/ItineraryDayCard";
+import {
+  HERO_FEATURED_IDS,
+  INITIAL_DESTINATIONS,
+  resolveDestinationImage,
+} from "@/lib/destinations";
+import type { DestinationRecord, SaveStatus, TripItinerary } from "@/lib/types";
+import { useVisitorData } from "@/lib/useVisitorData";
 
-interface FeaturedDestination {
-  id: string;
-  name: string;
-  region: string;
-  coordinates: string;
-  elevation: string;
-  season: string;
-  highlight: string;
-}
+type FeaturedDestination = DestinationRecord;
 
-const FEATURED_DESTINATIONS: FeaturedDestination[] = [
-  {
-    id: "dolomites",
-    name: "Dolomites",
-    region: "Northern Alps, Italy",
-    coordinates: "46°26'N 11°51'E",
-    elevation: "2,450m",
-    season: "Autumn Sunset",
-    highlight: "Dramatic limestone spires glowing in warm alpine amber light",
-  },
-  {
-    id: "kyoto",
-    name: "Kyoto Arashiyama",
-    region: "Kansai, Japan",
-    coordinates: "35°00'N 135°40'E",
-    elevation: "380m",
-    season: "Dusk Twilight",
-    highlight: "Atmospheric cedar forests with quiet lantern-lit stone pathways",
-  },
-  {
-    id: "patagonia",
-    name: "Torres del Paine",
-    region: "Magallanes, Chile",
-    coordinates: "51°15'S 72°58'W",
-    elevation: "1,200m",
-    season: "Dawn Glacial",
-    highlight: "Turquoise glacial lakes reflecting early morning golden sunbursts",
-  },
-  {
-    id: "sahara",
-    name: "Erg Chebbi",
-    region: "Merzouga, Morocco",
-    coordinates: "31°12'N 03°58'W",
-    elevation: "740m",
-    season: "Golden Hour",
-    highlight: "Endless sculpted terracotta dunes casting long cinematic shadows",
-  },
-];
+const FEATURED_DESTINATIONS: FeaturedDestination[] = INITIAL_DESTINATIONS.filter((d) =>
+  (HERO_FEATURED_IDS as readonly string[]).includes(d.id)
+);
 
 const TOTAL_FRAMES = 78;
 
@@ -80,23 +47,172 @@ const TRIPORA_DESTINATIONS_ROW_2 = [
 export default function Home() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isExplorerOpen, setIsExplorerOpen] = useState(false);
+  const [featuredDestinations, setFeaturedDestinations] =
+    useState<FeaturedDestination[]>(FEATURED_DESTINATIONS);
   const [activeDestination, setActiveDestination] = useState<FeaturedDestination>(
     FEATURED_DESTINATIONS[0]
   );
-  const [isMuted, setIsMuted] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
+  const [modalTab, setModalTab] = useState<"discover" | "saved" | "trips">("discover");
+  const [modalDestinations, setModalDestinations] =
+    useState<DestinationRecord[]>(FEATURED_DESTINATIONS);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [isPlanningTrip, setIsPlanningTrip] = useState(false);
+  const [tripError, setTripError] = useState<string | null>(null);
+  const [generatedItinerary, setGeneratedItinerary] = useState<TripItinerary | null>(null);
+  const [tripSaveStatus, setTripSaveStatus] = useState<SaveStatus | null>(null);
+  const [expandedTripId, setExpandedTripId] = useState<string | null>(null);
+
+  const { favorites, trips, isFavorite, toggleFavorite, createTrip, deleteTrip, storageMode } =
+    useVisitorData();
+
+  const scrollToSection = useCallback((sectionId: string) => {
+    const el = document.getElementById(sectionId);
+    if (el) {
+      const reduced =
+        typeof window !== "undefined" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      el.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+    }
+  }, []);
+
+  // Load featured destinations from backend API on mount
+  useEffect(() => {
+    let active = true;
+    const loadFeatured = async () => {
+      try {
+        const res = await fetch("/api/destinations");
+        if (!res.ok) return;
+        const json = await res.json();
+        if (!active || !Array.isArray(json.destinations)) return;
+
+        const all = json.destinations as DestinationRecord[];
+        const heroOnes = all.filter((d) =>
+          (HERO_FEATURED_IDS as readonly string[]).includes(d.id)
+        );
+        if (heroOnes.length > 0) {
+          setFeaturedDestinations(heroOnes);
+          setActiveDestination((prev) => heroOnes.find((d) => d.id === prev.id) || heroOnes[0]);
+        }
+      } catch {
+        // Keep initial seed data on transient error
+      }
+    };
+    void loadFeatured();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Search destinations when Discovery Modal is open or query changes
+  const fetchModalDestinations = useCallback(async (query: string) => {
+    setSearchLoading(true);
+    setSearchError(null);
+    try {
+      const url = query.trim()
+        ? `/api/destinations?q=${encodeURIComponent(query.trim())}`
+        : "/api/destinations";
+      const res = await fetch(url);
+      if (!res.ok) {
+        throw new Error("Failed to search destinations");
+      }
+      const json = await res.json();
+      const results = Array.isArray(json.destinations)
+        ? (json.destinations as DestinationRecord[])
+        : [];
+      setModalDestinations(
+        query.trim()
+          ? results
+          : results.filter((d) => (HERO_FEATURED_IDS as readonly string[]).includes(d.id)).length > 0
+            ? results
+            : FEATURED_DESTINATIONS
+      );
+    } catch {
+      setSearchError("Unable to search destinations right now. Please try again.");
+    } finally {
+      setSearchLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isExplorerOpen || modalTab !== "discover") return;
+    const timer = setTimeout(() => {
+      void fetchModalDestinations(searchQuery);
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [isExplorerOpen, modalTab, searchQuery, fetchModalDestinations]);
+
+  const handleSelectHeroDestination = useCallback(async (dest: FeaturedDestination) => {
+    setActiveDestination(dest);
+    try {
+      const res = await fetch(`/api/destinations/${encodeURIComponent(dest.id)}`);
+      if (res.ok) {
+        const json = await res.json();
+        if (json.destination) {
+          setActiveDestination(json.destination as DestinationRecord);
+        }
+      }
+    } catch {
+      // Keep already selected destination
+    }
+  }, []);
+
+  const handleOpenDiscoveryModal = useCallback(
+    (initialQuery?: string) => {
+      if (typeof initialQuery === "string") {
+        setSearchQuery(initialQuery);
+      }
+      setModalTab("discover");
+      setGeneratedItinerary(null);
+      setTripError(null);
+      setIsExplorerOpen(true);
+    },
+    []
+  );
+
+  const handleLaunchExperience = useCallback(async () => {
+    setIsPlanningTrip(true);
+    setTripError(null);
+    const result = await createTrip(activeDestination.id, searchQuery);
+    setIsPlanningTrip(false);
+
+    if (result.error || !result.itinerary) {
+      setTripError(result.error || "Unable to generate itinerary.");
+      return;
+    }
+
+    setGeneratedItinerary(result.itinerary);
+    setTripSaveStatus(result.saveStatus || null);
+  }, [activeDestination.id, createTrip, searchQuery]);
+
+  // Close Discovery Modal or mobile menu on Escape key
+  useEffect(() => {
+    if (!isExplorerOpen && !mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setIsExplorerOpen(false);
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isExplorerOpen, mobileMenuOpen]);
 
   // Refs for Scroll Canvas Animation
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const framesRef = useRef<(HTMLImageElement | null)[]>(new Array(TOTAL_FRAMES).fill(null));
+  const framesRef = useRef<(ImageBitmap | null)[]>(new Array(TOTAL_FRAMES).fill(null));
   const loadingSetRef = useRef<Set<number>>(new Set());
   const targetProgressRef = useRef(0);
   const currentFrameRef = useRef(0);
   const rafIdRef = useRef<number | null>(null);
   const lastDrawnFrameRef = useRef(-1);
+  const lastPrioritizedFrameRef = useRef(-1);
   const isVisibleRef = useRef(true);
+  const scrollMetricsRef = useRef({ top: 0, scrollableDist: 1 });
   const dimsRef = useRef({ w: 0, h: 0, dpr: 1 });
+  const coverRectRef = useRef({ imgW: 0, imgH: 0, x: 0, y: 0, drawW: 0, drawH: 0 });
 
   // Progressive Frame Loading & Canvas Scroll-Linked Animation Loop
   useEffect(() => {
@@ -105,16 +221,27 @@ export default function Home() {
     const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) return;
 
+    let isUnmounted = false;
+    const isMobileViewport = window.innerWidth < 768;
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const supportsImageBitmap = typeof createImageBitmap === "function";
+    const blobsRef = new Array<Blob | null>(TOTAL_FRAMES).fill(null);
+
     // Helper: Build zero-padded frame filename (ezgif-frame-001.webp ... ezgif-frame-078.webp)
     const getFrameUrl = (idx: number) => {
       const paddedNum = String(idx + 1).padStart(3, "0");
       return `/frames/ezgif-frame-${paddedNum}.webp`;
     };
 
-    // Update cached canvas dimensions on resize only (avoids layout thrashing)
+    // Update cached canvas dimensions & scroll container bounds on resize only (zero reflow during scroll)
     const updateDimensions = () => {
       if (!canvas) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const isMobile = window.innerWidth < 768;
+      // Source frames are 1280x720; cap DPR to avoid wasteful 4K canvas fill-rate
+      const maxDpr = isMobile ? 1.25 : 1.5;
+      const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
       if (w === 0 || h === 0) return;
@@ -127,34 +254,49 @@ export default function Home() {
         canvas.height = targetCanvasHeight;
       }
 
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "medium";
+
       dimsRef.current = { w, h, dpr };
+      coverRectRef.current.imgW = 0; // Invalidate cached cover rect when viewport changes
+
+      if (containerRef.current) {
+        const rect = containerRef.current.getBoundingClientRect();
+        scrollMetricsRef.current = {
+          top: rect.top + window.scrollY,
+          scrollableDist: Math.max(1, containerRef.current.offsetHeight - window.innerHeight),
+        };
+      }
     };
     updateDimensions();
 
-    // Helper: Draw single image with cinematic cover fit and DPR support using cached dimensions
-    const drawImageCover = (img: HTMLImageElement) => {
-      if (!canvas || !ctx) return;
-      const { w, h, dpr } = dimsRef.current;
+    // Helper: Draw single pre-decoded ImageBitmap with cached cover geometry
+    const drawImageCover = (bmp: ImageBitmap) => {
+      if (dimsRef.current.w === 0 || dimsRef.current.h === 0) {
+        updateDimensions();
+      }
+      const { w, h } = dimsRef.current;
       if (w === 0 || h === 0) return;
 
-      ctx.save();
-      ctx.scale(dpr, dpr);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = "high";
+      const imgW = bmp.width;
+      const imgH = bmp.height;
+      if (imgW <= 0 || imgH <= 0) return;
 
-      const imgW = img.naturalWidth || img.width;
-      const imgH = img.naturalHeight || img.height;
-
-      if (imgW > 0 && imgH > 0) {
+      const cached = coverRectRef.current;
+      if (cached.imgW !== imgW || cached.imgH !== imgH) {
         const scale = Math.max(w / imgW, h / imgH);
         const drawW = imgW * scale;
         const drawH = imgH * scale;
-        const x = (w - drawW) / 2;
-        const y = (h - drawH) / 2;
-
-        ctx.drawImage(img, x, y, drawW, drawH);
+        cached.imgW = imgW;
+        cached.imgH = imgH;
+        cached.drawW = drawW;
+        cached.drawH = drawH;
+        cached.x = (w - drawW) / 2;
+        cached.y = (h - drawH) / 2;
       }
-      ctx.restore();
+
+      ctx.drawImage(bmp, cached.x, cached.y, cached.drawW, cached.drawH);
     };
 
     // Find and draw target frame or nearest loaded frame
@@ -162,7 +304,7 @@ export default function Home() {
       const clamped = Math.max(0, Math.min(TOTAL_FRAMES - 1, targetIndex));
       const directMatch = framesRef.current[clamped];
 
-      if (directMatch && directMatch.complete && directMatch.naturalWidth > 0) {
+      if (directMatch) {
         drawImageCover(directMatch);
         lastDrawnFrameRef.current = clamped;
         return;
@@ -172,18 +314,18 @@ export default function Home() {
       for (let offset = 1; offset < TOTAL_FRAMES; offset++) {
         const lower = clamped - offset;
         if (lower >= 0) {
-          const lowerImg = framesRef.current[lower];
-          if (lowerImg && lowerImg.complete && lowerImg.naturalWidth > 0) {
-            drawImageCover(lowerImg);
+          const lowerBmp = framesRef.current[lower];
+          if (lowerBmp) {
+            drawImageCover(lowerBmp);
             lastDrawnFrameRef.current = lower;
             return;
           }
         }
         const upper = clamped + offset;
         if (upper < TOTAL_FRAMES) {
-          const upperImg = framesRef.current[upper];
-          if (upperImg && upperImg.complete && upperImg.naturalWidth > 0) {
-            drawImageCover(upperImg);
+          const upperBmp = framesRef.current[upper];
+          if (upperBmp) {
+            drawImageCover(upperBmp);
             lastDrawnFrameRef.current = upper;
             return;
           }
@@ -191,102 +333,174 @@ export default function Home() {
       }
     };
 
-    // Load individual frame with asynchronous decode optimization
-    const loadFrame = (index: number, onLoadCallback?: () => void) => {
-      if (index < 0 || index >= TOTAL_FRAMES) return;
-      if (framesRef.current[index] || loadingSetRef.current.has(index)) return;
+    // Decode via fetch -> Blob -> createImageBitmap (bypasses GpuImageDecodeCache/LazyPixelRef completely)
+    const MAX_CONCURRENT_DECODES = 4;
+    let activeLoads = 0;
+    const pendingQueue: { index: number; priority: boolean; onReady?: () => void }[] = [];
+    const queuedSet = new Set<number>();
 
-      loadingSetRef.current.add(index);
-      const img = new window.Image();
-      img.src = getFrameUrl(index);
-
-      const handleReady = () => {
-        framesRef.current[index] = img;
-        loadingSetRef.current.delete(index);
-        if (onLoadCallback) onLoadCallback();
-
-        // If this newly loaded frame matches what we are currently trying to show, redraw
-        const currentTarget = Math.round(currentFrameRef.current);
-        if (currentTarget === index && lastDrawnFrameRef.current !== index) {
-          drawNearestFrame(index);
+    const decodeBlobToBitmap = async (blob: Blob): Promise<ImageBitmap> => {
+      if (isMobileViewport) {
+        try {
+          return await createImageBitmap(blob, {
+            resizeWidth: 854,
+            resizeHeight: 480,
+            resizeQuality: "medium",
+          });
+        } catch {
+          return createImageBitmap(blob);
         }
-      };
+      }
+      return createImageBitmap(blob);
+    };
 
-      let resolved = false;
-      const onDone = () => {
-        if (resolved) return;
-        resolved = true;
-        handleReady();
-      };
+    const pumpQueue = () => {
+      if (isUnmounted) return;
+      while (activeLoads < MAX_CONCURRENT_DECODES && pendingQueue.length > 0) {
+        const job = pendingQueue.shift();
+        if (!job) break;
+        queuedSet.delete(job.index);
+        if (framesRef.current[job.index] || loadingSetRef.current.has(job.index)) {
+          continue;
+        }
 
-      img.onload = onDone;
-      img.onerror = () => {
-        loadingSetRef.current.delete(index);
-      };
+        activeLoads++;
+        loadingSetRef.current.add(job.index);
 
-      if (typeof img.decode === "function") {
-        img.decode().then(onDone).catch(onDone);
+        const runLoad = async () => {
+          try {
+            let blob = blobsRef[job.index];
+            if (!blob) {
+              const res = await fetch(getFrameUrl(job.index));
+              if (!res.ok) throw new Error(`HTTP ${res.status}`);
+              blob = await res.blob();
+              blobsRef[job.index] = blob;
+            }
+            if (isUnmounted) return;
+
+            let bmp: ImageBitmap;
+            if (supportsImageBitmap) {
+              bmp = await decodeBlobToBitmap(blob);
+            } else {
+              const img = new window.Image();
+              const objUrl = URL.createObjectURL(blob);
+              await new Promise<void>((resolve, reject) => {
+                img.onload = () => resolve();
+                img.onerror = () => reject(new Error("img load failed"));
+                img.src = objUrl;
+              });
+              bmp = await createImageBitmap(img);
+              URL.revokeObjectURL(objUrl);
+            }
+
+            if (isUnmounted) {
+              bmp.close();
+              return;
+            }
+
+            framesRef.current[job.index] = bmp;
+            if (job.onReady) job.onReady();
+            const currentTarget = Math.round(currentFrameRef.current);
+            if (currentTarget === job.index && lastDrawnFrameRef.current !== job.index) {
+              drawNearestFrame(job.index);
+            }
+          } catch {
+            // Skip failed frame gracefully; drawNearestFrame falls back to adjacent frame
+          } finally {
+            loadingSetRef.current.delete(job.index);
+            activeLoads = Math.max(0, activeLoads - 1);
+            pumpQueue();
+          }
+        };
+
+        void runLoad();
       }
     };
 
-    // Priority loader around current scroll position (+/- 8 frames)
+    const loadFrame = (index: number, onLoadCallback?: () => void, priority = false) => {
+      if (isUnmounted || index < 0 || index >= TOTAL_FRAMES) return;
+      if (framesRef.current[index] || loadingSetRef.current.has(index)) return;
+      if (queuedSet.has(index)) {
+        if (priority) {
+          const existingIdx = pendingQueue.findIndex((item) => item.index === index);
+          if (existingIdx > 0) {
+            const [item] = pendingQueue.splice(existingIdx, 1);
+            item.priority = true;
+            pendingQueue.unshift(item);
+          }
+        }
+        return;
+      }
+
+      queuedSet.add(index);
+      const entry = { index, priority, onReady: onLoadCallback };
+      if (priority) {
+        pendingQueue.unshift(entry);
+      } else {
+        pendingQueue.push(entry);
+      }
+      pumpQueue();
+    };
+
+    // Priority loader around current scroll position (+/- 6 frames)
     const prioritizeFramesAround = (centerIndex: number) => {
-      const radius = 8;
-      loadFrame(centerIndex);
-      for (let r = 1; r <= radius; r++) {
-        loadFrame(centerIndex + r);
-        loadFrame(centerIndex - r);
+      if (centerIndex === lastPrioritizedFrameRef.current) return;
+      lastPrioritizedFrameRef.current = centerIndex;
+      loadFrame(centerIndex, undefined, true);
+      for (let r = 1; r <= 6; r++) {
+        loadFrame(centerIndex + r, undefined, true);
+        loadFrame(centerIndex - r, undefined, true);
       }
     };
 
     // Preloading Strategy:
-    // 1. Immediately load frame 001 and render it on load
-    loadFrame(0, () => {
-      drawNearestFrame(0);
-    });
+    // 1. Immediately load & decode frame 001 and render it on ready
+    loadFrame(
+      0,
+      () => {
+        drawNearestFrame(0);
+      },
+      true
+    );
 
-    // 2. Load milestone anchor frames for rapid scrubbing
+    // 2. Load initial nearby cluster (frames 1 to 8) + milestone anchors for rapid scrubbing
+    for (let i = 1; i <= 8; i++) {
+      loadFrame(i, undefined, true);
+    }
     [15, 30, 45, 60, 77].forEach((f) => loadFrame(f));
 
-    // 3. Load initial nearby cluster (frames 1 to 10)
-    for (let i = 1; i <= 10; i++) {
-      loadFrame(i);
-    }
-
-    // 4. Progressively preload remaining frames in background idle batches
-    let currentBatch = 11;
+    // 3. Progressively preload remaining frames in gentle idle batches
+    let currentBatch = 9;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
     const preloadBatch = () => {
-      if (currentBatch >= TOTAL_FRAMES) return;
-      const end = Math.min(currentBatch + 6, TOTAL_FRAMES);
+      if (isUnmounted || currentBatch >= TOTAL_FRAMES) return;
+      const end = Math.min(currentBatch + 4, TOTAL_FRAMES);
       for (let i = currentBatch; i < end; i++) {
         loadFrame(i);
       }
       currentBatch = end;
       if (currentBatch < TOTAL_FRAMES) {
         if ("requestIdleCallback" in window) {
-          (window as unknown as { requestIdleCallback: (cb: () => void) => void }).requestIdleCallback(
-            preloadBatch
+          (window as unknown as { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback(
+            preloadBatch,
+            { timeout: 250 }
           );
         } else {
-          setTimeout(preloadBatch, 30);
+          idleTimer = setTimeout(preloadBatch, 45);
         }
       }
     };
-    preloadBatch();
+    idleTimer = setTimeout(preloadBatch, 120);
 
     // RequestAnimationFrame Adaptive Lerp Loop
     const loop = () => {
-      if (!isVisibleRef.current) {
+      if (!isVisibleRef.current || isUnmounted) {
         rafIdRef.current = null;
         return;
       }
 
       const targetFrame = targetProgressRef.current * (TOTAL_FRAMES - 1);
-      const diff = targetFrame - currentFrameRef.current;
-      const absDiff = Math.abs(diff);
-
-      // Settle and sleep when within micro-threshold (preserves GPU/CPU)
-      if (absDiff <= 0.02) {
+      if (prefersReducedMotion) {
         currentFrameRef.current = targetFrame;
         const frameToDraw = Math.round(targetFrame);
         if (frameToDraw !== lastDrawnFrameRef.current) {
@@ -296,8 +510,22 @@ export default function Home() {
         return;
       }
 
-      // Dynamic adaptive lerp: fast tracking when scrolling quickly, silky smooth when slow
-      const lerpFactor = absDiff > 4 ? 0.32 : absDiff > 1.5 ? 0.22 : 0.16;
+      const diff = targetFrame - currentFrameRef.current;
+      const absDiff = Math.abs(diff);
+
+      // Settle and sleep when within micro-threshold (preserves GPU/CPU)
+      if (absDiff <= 0.03) {
+        currentFrameRef.current = targetFrame;
+        const frameToDraw = Math.round(targetFrame);
+        if (frameToDraw !== lastDrawnFrameRef.current) {
+          drawNearestFrame(frameToDraw);
+        }
+        rafIdRef.current = null;
+        return;
+      }
+
+      // Responsive adaptive lerp: crisp tracking during fast scroll, silky smooth finish
+      const lerpFactor = absDiff > 4 ? 0.36 : absDiff > 1.5 ? 0.25 : 0.18;
       currentFrameRef.current += diff * lerpFactor;
 
       const frameToDraw = Math.round(currentFrameRef.current);
@@ -310,23 +538,18 @@ export default function Home() {
 
     // Wake up loop helper
     const wakeLoop = () => {
-      if (!rafIdRef.current && isVisibleRef.current) {
+      if (!rafIdRef.current && isVisibleRef.current && !isUnmounted) {
         rafIdRef.current = requestAnimationFrame(loop);
       }
     };
 
-    // Lightweight passive scroll listener
+    // Zero-reflow passive scroll listener using cached container bounds
     const handleScroll = () => {
-      if (!containerRef.current) return;
-      const rect = containerRef.current.getBoundingClientRect();
-      const scrollableDist = rect.height - window.innerHeight;
-      if (scrollableDist <= 0) return;
-
-      const scrolled = -rect.top;
+      const { top, scrollableDist } = scrollMetricsRef.current;
+      const scrolled = window.scrollY - top;
       const progress = Math.max(0, Math.min(1, scrolled / scrollableDist));
       targetProgressRef.current = progress;
 
-      // Prioritize loading frames near target scroll position
       const targetFrame = Math.round(progress * (TOTAL_FRAMES - 1));
       prioritizeFramesAround(targetFrame);
 
@@ -336,13 +559,14 @@ export default function Home() {
     window.addEventListener("scroll", handleScroll, { passive: true });
 
     // Resize handler with cached dimensions
-    let resizeTimer: NodeJS.Timeout | null = null;
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
     const handleResize = () => {
       if (resizeTimer) clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         updateDimensions();
+        handleScroll();
         drawNearestFrame(Math.round(currentFrameRef.current));
-      }, 50);
+      }, 80);
     };
     window.addEventListener("resize", handleResize, { passive: true });
 
@@ -372,13 +596,20 @@ export default function Home() {
     handleScroll();
     wakeLoop();
 
+    const frameBitmaps = framesRef.current;
     return () => {
+      isUnmounted = true;
       window.removeEventListener("scroll", handleScroll);
       window.removeEventListener("resize", handleResize);
       if (resizeTimer) clearTimeout(resizeTimer);
+      if (idleTimer) clearTimeout(idleTimer);
       if (observer) observer.disconnect();
       if (rafIdRef.current) {
         cancelAnimationFrame(rafIdRef.current);
+      }
+      for (let i = 0; i < frameBitmaps.length; i++) {
+        frameBitmaps[i]?.close();
+        frameBitmaps[i] = null;
       }
     };
   }, []);
@@ -390,15 +621,15 @@ export default function Home() {
         ref={containerRef}
         className="relative w-full h-[400vh] bg-[#09080B] text-[#FFFDFE] selection:bg-[#FF9FC7] selection:text-[#351D32]"
       >
-      {/* Sticky Full-Viewport Container: Pinned while user scrolls through the 78 frames */}
-      <div className="sticky top-0 h-screen w-full overflow-hidden flex flex-col justify-between">
+      {/* Sticky Full-Viewport Container: Pinned on desktop/laptop while adapting cleanly on small phones */}
+      <div className="sticky top-0 min-h-screen lg:h-screen w-full overflow-x-hidden lg:overflow-hidden flex flex-col justify-between">
 
         {/* ========================================================================= */}
         {/* 1. CINEMATIC SCROLL IMAGE SEQUENCE CANVAS (Behind all UI)                 */}
         {/* ========================================================================= */}
         <canvas
           ref={canvasRef}
-          className="absolute inset-0 w-full h-full object-cover pointer-events-none z-0 filter brightness-[1.05] contrast-[1.03] saturate-[1.10]"
+          className="absolute inset-0 w-full h-full object-cover pointer-events-none z-0 [transform:translateZ(0)]"
         />
 
         {/* Soft Sunset Illumination Layer & Reduced Translucent Charcoal Mask (15–25%) */}
@@ -406,10 +637,10 @@ export default function Home() {
         <div className="video-cinematic-mask pointer-events-none z-[1]" />
         <div className="film-grain pointer-events-none z-[2]" />
 
-        {/* Soft Sakura, Peach & Lavender Evening Atmospheric Ambient Accents */}
-        <div className="absolute top-0 right-1/4 w-[600px] h-[550px] bg-[#FF9FC7]/[0.08] rounded-full blur-[140px] pointer-events-none z-[2]" />
-        <div className="absolute -bottom-32 left-10 w-[550px] h-[550px] bg-[#FFC6B0]/[0.06] rounded-full blur-[160px] pointer-events-none z-[2]" />
-        <div className="absolute top-1/3 left-1/4 w-[400px] h-[400px] bg-[#D9C7F2]/[0.05] rounded-full blur-[130px] pointer-events-none z-[2]" />
+        {/* Soft Sakura, Peach & Lavender Evening Atmospheric Ambient Accents (GPU radial gradients, zero blur cost) */}
+        <div className="absolute top-0 right-1/4 w-[600px] h-[550px] bg-[radial-gradient(circle,rgba(255,159,199,0.12)_0%,transparent_70%)] rounded-full pointer-events-none z-[2]" />
+        <div className="absolute -bottom-32 left-10 w-[550px] h-[550px] bg-[radial-gradient(circle,rgba(255,198,176,0.10)_0%,transparent_70%)] rounded-full pointer-events-none z-[2]" />
+        <div className="absolute top-1/3 left-1/4 w-[400px] h-[400px] bg-[radial-gradient(circle,rgba(217,199,242,0.08)_0%,transparent_70%)] rounded-full pointer-events-none z-[2]" />
 
         {/* ========================================================================= */}
         {/* 2. OVERSIZED EDITORIAL BRAND TYPOGRAPHY: "TRIPORA" (Subtle 5–8% Opacity)  */}
@@ -424,12 +655,12 @@ export default function Home() {
         {/* ========================================================================= */}
         {/* 3. MINIMAL EDITORIAL NAVIGATION (Bright Sakura Sunset Palette)            */}
         {/* ========================================================================= */}
-        <header className="relative z-40 w-full max-w-7xl mx-auto px-6 sm:px-10 lg:px-12 pt-7 pb-4">
+        <header className="relative z-40 w-full max-w-7xl mx-auto px-5 sm:px-10 lg:px-12 pt-4 sm:pt-7 pb-2 sm:pb-4">
           <nav className="flex items-center justify-between">
             {/* Brand Logo & Name */}
-            <a
+            <Link
               href="/"
-              className="flex items-center gap-3 group focus:outline-none"
+              className="min-h-[36px] flex items-center gap-3 group focus:outline-none py-1"
             >
               <span className="font-display font-black text-xl sm:text-2xl tracking-[0.14em] uppercase text-[#FFFDFE] transition-opacity duration-300 group-hover:opacity-85">
                 TRIPORA
@@ -437,47 +668,49 @@ export default function Home() {
               <span className="hidden sm:inline-block text-[10px] font-mono text-[#FF9FC7] tracking-widest uppercase pl-2 border-l border-white/20">
                 {activeDestination.coordinates}
               </span>
-            </a>
+            </Link>
 
             {/* Understated Editorial Navigation Links */}
-            <div className="hidden md:flex items-center gap-8 lg:gap-10">
+            <div className="hidden md:flex items-center gap-6 lg:gap-8">
               {["Destinations", "Experiences", "Explore", "About"].map((link) => (
                 <a
                   key={link}
                   href={`#${link.toLowerCase()}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    scrollToSection(link.toLowerCase());
+                  }}
                   className="text-xs uppercase font-medium tracking-[0.2em] text-[#FFF5FA] hover:text-[#FF9FC7] transition-colors duration-200 relative group py-1"
                 >
                   {link}
                   <span className="absolute bottom-0 left-0 w-0 h-[1px] bg-[#FF9FC7] transition-all duration-300 group-hover:w-full" />
                 </a>
               ))}
+              <Link
+                href="/packages"
+                className="text-xs uppercase font-medium tracking-[0.2em] text-[#FFF5FA] hover:text-[#FF9FC7] transition-colors duration-200 relative group py-1"
+              >
+                Packages
+                <span className="absolute bottom-0 left-0 w-0 h-[1px] bg-[#FF9FC7] transition-all duration-300 group-hover:w-full" />
+              </Link>
+              <Link
+                href="/bookings"
+                className="text-xs uppercase font-medium tracking-[0.2em] text-[#FFD1E3] hover:text-[#FF9FC7] transition-colors duration-200 relative group py-1"
+              >
+                Bookings
+                <span className="absolute bottom-0 left-0 w-0 h-[1px] bg-[#FF9FC7] transition-all duration-300 group-hover:w-full" />
+              </Link>
+              <CustomerAccountMenu compact />
             </div>
 
-            {/* Right Action: Start Exploring & Audio Toggle */}
-            <div className="flex items-center gap-4">
-              {/* Audio Atmosphere Toggle */}
+            {/* Mobile Hamburger Menu Button */}
+            <div className="md:hidden flex items-center">
               <button
-                onClick={() => setIsMuted(!isMuted)}
-                className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-[#FFF5FA] hover:text-[#FFFDFE] transition-all text-[11px] font-mono tracking-wider"
-                title={isMuted ? "Audio inactive" : "Audio active"}
-              >
-                <span className={`w-1.5 h-1.5 rounded-full ${isMuted ? "bg-zinc-500" : "bg-[#FF6FAE] animate-pulse shadow-[0_0_8px_rgba(255,111,174,0.9)]"}`} />
-                <span>{isMuted ? "AUDIO: OFF" : "AUDIO: ON"}</span>
-              </button>
-
-              {/* Understated Nav CTA Button with Bright Sakura Gradient */}
-              <button
-                onClick={() => setIsExplorerOpen(true)}
-                className="hidden sm:inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-bold tracking-[0.14em] uppercase text-[#351D32] bg-gradient-to-r from-[#FFD1E3] to-[#FF6FAE] hover:from-[#FFE8F1] hover:to-[#FF9FC7] shadow-[0_4px_22px_rgba(255,111,174,0.35)] transition-all duration-300 hover:-translate-y-0.5 border border-white/45"
-              >
-                <span>START EXPLORING</span>
-              </button>
-
-              {/* Mobile Hamburger Menu Button */}
-              <button
+                type="button"
                 onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-                className="md:hidden p-2 rounded-lg bg-white/10 border border-white/15 text-[#FFF5FA] hover:text-white focus:outline-none"
+                className="p-2 rounded-lg bg-white/10 border border-white/15 text-[#FFF5FA] hover:text-white focus:outline-none"
                 aria-label="Toggle navigation"
+                aria-expanded={mobileMenuOpen}
               >
                 <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   {mobileMenuOpen ? (
@@ -492,36 +725,48 @@ export default function Home() {
 
           {/* Mobile Navigation Drawer */}
           {mobileMenuOpen && (
-            <div className="md:hidden mt-4 p-5 rounded-2xl bg-[#23121e]/95 backdrop-blur-2xl border border-[#FFD1E3]/25 animate-in fade-in slide-in-from-top-3 duration-200">
+            <div className="md:hidden absolute left-5 right-5 top-full mt-2 z-50 p-5 rounded-2xl bg-[#23121e]/95 backdrop-blur-2xl border border-[#FFD1E3]/25 shadow-2xl animate-in fade-in slide-in-from-top-3 duration-200">
               <div className="flex flex-col gap-3">
                 {["Destinations", "Experiences", "Explore", "About"].map((link) => (
                   <a
                     key={link}
                     href={`#${link.toLowerCase()}`}
-                    onClick={() => setMobileMenuOpen(false)}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setMobileMenuOpen(false);
+                      scrollToSection(link.toLowerCase());
+                    }}
                     className="px-3 py-2 text-sm tracking-widest uppercase font-medium text-[#FFF5FA] hover:text-[#FF9FC7] hover:bg-white/5 rounded-lg transition-colors"
                   >
                     {link}
                   </a>
                 ))}
-                <div className="pt-3 border-t border-white/10 flex items-center justify-between">
-                  <button
-                    onClick={() => setIsMuted(!isMuted)}
-                    className="text-xs font-mono text-[#FFF5FA] flex items-center gap-2"
+                <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+                  <Link
+                    href="/packages"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="text-xs font-mono uppercase tracking-wider text-[#FFD1E3] hover:text-white"
                   >
-                    <span className={`w-2 h-2 rounded-full ${isMuted ? "bg-zinc-500" : "bg-[#FF6FAE]"}`} />
-                    <span>{isMuted ? "Audio: Muted" : "Audio: Active"}</span>
-                  </button>
+                    Packages
+                  </Link>
+                  <Link
+                    href="/bookings"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="text-xs font-mono uppercase tracking-wider text-[#FF9FC7] hover:text-[#FFD1E3]"
+                  >
+                    Bookings
+                  </Link>
+                  <Link
+                    href="/trips"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="text-xs font-mono uppercase tracking-wider text-[#E8CBD8] hover:text-white"
+                  >
+                    Trips ({trips.length})
+                  </Link>
                 </div>
-                <button
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    setIsExplorerOpen(true);
-                  }}
-                  className="btn-tripora-cta w-full justify-center mt-2 !py-3"
-                >
-                  <span>START EXPLORING</span>
-                </button>
+                <div className="pt-2 border-t border-white/10">
+                  <CustomerAccountMenu compact onAction={() => setMobileMenuOpen(false)} />
+                </div>
               </div>
             </div>
           )}
@@ -530,20 +775,20 @@ export default function Home() {
         {/* ========================================================================= */}
         {/* 4. MAIN HERO SECTION (Editorial hierarchy, spacious, high-end travel film)*/}
         {/* ========================================================================= */}
-        <section className="relative z-30 w-full max-w-7xl mx-auto px-6 sm:px-10 lg:px-12 py-10 sm:py-14 md:py-16 lg:py-20 flex-1 flex flex-col justify-center animate-editorial-reveal">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-end">
+        <section className="relative z-30 w-full max-w-7xl mx-auto px-5 sm:px-10 lg:px-12 py-2 sm:py-12 md:py-14 lg:py-16 flex-1 flex flex-col justify-center animate-editorial-reveal">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-8 lg:gap-10 items-end">
 
             {/* Left Column: Headline, Badge, Description, CTA */}
-            <div className="lg:col-span-8 xl:col-span-7 flex flex-col items-start">
+            <div className="lg:col-span-6 xl:col-span-6 flex flex-col items-start">
 
               {/* Bright Glass AI Badge */}
-              <div className="editorial-badge mb-6 sm:mb-8">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#FF6FAE] animate-pulse shadow-[0_0_8px_rgba(255,111,174,0.9)]" />
+              <div className="editorial-badge mb-2.5 sm:mb-8">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#FF6FAE] animate-pulse will-change-[opacity] shadow-[0_0_8px_rgba(255,111,174,0.9)]" />
                 <span className="text-[#FFFDFE]">AI-POWERED TRAVEL EXPERIENCES</span>
               </div>
 
               {/* Concise Cinematic Headline: Pure Warm White + Bright Sakura Pink */}
-              <h1 className="font-display font-extrabold text-4xl sm:text-5xl md:text-6xl lg:text-7xl xl:text-[4.75rem] tracking-[-0.035em] leading-[1.04] text-[#FFFDFE] mb-6 sm:mb-8">
+              <h1 className="font-display font-extrabold text-3xl sm:text-5xl md:text-6xl lg:text-7xl xl:text-[4.75rem] tracking-[-0.035em] leading-[1.04] text-[#FFFDFE] mb-2.5 sm:mb-8">
                 TRAVEL BEYOND
                 <br />
                 <span className="text-[#FF9FC7] drop-shadow-[0_0_35px_rgba(255,159,199,0.20)]">
@@ -552,7 +797,7 @@ export default function Home() {
               </h1>
 
               {/* Short Supporting Description in Crisp Warm White */}
-              <p className="text-[#FFFDFE]/90 text-base sm:text-lg md:text-xl font-normal leading-relaxed max-w-xl mb-9 sm:mb-11 tracking-wide">
+              <p className="text-[#FFFDFE]/90 text-xs sm:text-lg md:text-xl font-normal leading-relaxed max-w-xl mb-4 sm:mb-11 tracking-wide">
                 Explore destinations through immersive visuals and AI-powered experiences designed to inspire your next journey.
               </p>
 
@@ -560,7 +805,7 @@ export default function Home() {
               <div className="flex flex-wrap items-center gap-6 sm:gap-9">
                 {/* Primary CTA: START EXPLORING (Bright Sakura Gradient #FFD1E3 → #FF6FAE) */}
                 <button
-                  onClick={() => setIsExplorerOpen(true)}
+                  onClick={() => handleOpenDiscoveryModal()}
                   className="btn-tripora-cta group"
                   id="btn-start-exploring"
                 >
@@ -582,7 +827,7 @@ export default function Home() {
 
                 {/* Secondary Text Link: EXPLORE DESTINATIONS → */}
                 <button
-                  onClick={() => setIsExplorerOpen(true)}
+                  onClick={() => scrollToSection("explore")}
                   className="link-explore-destinations group"
                 >
                   <span className="text-[#FFFDFE]">EXPLORE DESTINATIONS</span>
@@ -594,11 +839,11 @@ export default function Home() {
 
             </div>
 
-            {/* Right Column: Editorial Destination Telemetry & Interactive Preview */}
-            <div className="lg:col-span-4 xl:col-span-5 flex flex-col items-start lg:items-end justify-end">
-              <div className="destination-preview-card p-5 sm:p-6 w-full max-w-md">
+            {/* Right Column: Compact Square Destination Telemetry & Interactive Preview */}
+            <div className="lg:col-span-6 xl:col-span-6 flex flex-col items-start lg:items-end justify-end">
+              <div className="destination-preview-card p-4 sm:p-5 w-full max-w-[520px] flex flex-col">
 
-                {/* Card Header: Region & Live Tag */}
+                {/* Card Header: Current Discovery & Time Label */}
                 <div className="flex items-center justify-between mb-3 text-xs font-mono">
                   <span className="text-[#FF9FC7] tracking-wider uppercase font-semibold flex items-center gap-1.5">
                     <span className="w-1.5 h-1.5 rounded-full bg-[#FF9FC7] shadow-[0_0_8px_rgba(255,159,199,0.8)]" />
@@ -609,49 +854,72 @@ export default function Home() {
                   </span>
                 </div>
 
-                {/* Destination Title & Region */}
-                <h3 className="font-display font-bold text-2xl text-[#FFFDFE] tracking-tight mb-1">
-                  {activeDestination.name}
-                </h3>
-                <p className="text-xs text-[#E8CBD8] tracking-wide mb-4">
-                  {activeDestination.region}
-                </p>
+                {/* Main Section: Destination Details (Left) + Full-Bleed 190x190 Square Image (Right) */}
+                <div className="flex flex-row items-center justify-between gap-4 sm:gap-5">
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <div>
+                      <h3 className="font-display font-bold text-xl sm:text-2xl text-[#FFFDFE] tracking-tight leading-tight">
+                        {activeDestination.name}
+                      </h3>
+                      <p className="text-xs text-[#E8CBD8] tracking-wide mt-0.5">
+                        {activeDestination.region}
+                      </p>
+                    </div>
 
-                {/* Cinematic Description */}
-                <p className="text-xs text-[#FFFDFE]/90 leading-relaxed mb-5 italic border-l-2 border-[#FF9FC7]/55 pl-3">
-                  &ldquo;{activeDestination.highlight}&rdquo;
-                </p>
-
-                {/* Destination Metrics */}
-                <div className="grid grid-cols-2 gap-2 pt-3 border-t border-white/10 text-[11px] font-mono">
-                  <div>
-                    <span className="text-[#E8CBD8] block uppercase">Coordinates</span>
-                    <span className="text-[#FF9FC7] font-semibold">{activeDestination.coordinates}</span>
+                    <p className="text-xs text-[#FFFDFE]/90 leading-relaxed italic border-l-2 border-[#FF9FC7]/55 pl-3">
+                      &ldquo;{activeDestination.highlight}&rdquo;
+                    </p>
                   </div>
-                  <div>
-                    <span className="text-[#E8CBD8] block uppercase">Elevation</span>
-                    <span className="text-[#FF9FC7] font-semibold">{activeDestination.elevation}</span>
+
+                  {/* Full-Bleed Square 1:1 Destination Image Container (190x190px on desktop) */}
+                  <div className="relative aspect-square w-[132px] h-[132px] sm:w-[190px] sm:h-[190px] rounded-2xl overflow-hidden p-0 m-0 flex-shrink-0 group">
+                    <Image
+                      src={resolveDestinationImage(
+                        activeDestination.id,
+                        activeDestination.image || activeDestination.image_url
+                      )}
+                      alt={`${activeDestination.name} — ${activeDestination.region}`}
+                      fill
+                      sizes="(max-width: 640px) 132px, 190px"
+                      priority
+                      className="block w-full h-full object-cover object-center p-0 m-0 transition-transform duration-500 ease-out group-hover:scale-[1.03]"
+                    />
                   </div>
                 </div>
 
-                {/* Interactive Destination Switcher */}
-                <div className="flex items-center gap-1.5 mt-4 pt-3 border-t border-white/5">
-                  <span className="text-[10px] font-mono uppercase tracking-wider text-[#E8CBD8] mr-1">
-                    Select:
-                  </span>
-                  {FEATURED_DESTINATIONS.map((dest, idx) => (
-                    <button
-                      key={dest.id}
-                      onClick={() => setActiveDestination(dest)}
-                      className={`text-[11px] font-mono px-2.5 py-1 rounded-md transition-all duration-200 ${
-                        activeDestination.id === dest.id
-                          ? "bg-[#FF9FC7]/[0.25] border border-[#FF9FC7] text-[#FFFDFE] font-bold shadow-[0_0_12px_rgba(255,159,199,0.30)]"
-                          : "bg-white/[0.06] hover:bg-white/[0.12] text-[#E8CBD8] hover:text-[#FFFDFE] border border-[#FFD1E3]/20"
-                      }`}
-                    >
-                      0{idx + 1}
-                    </button>
-                  ))}
+                {/* Bottom Metrics & Interactive Switcher */}
+                <div className="mt-3.5 pt-3 border-t border-white/10">
+                  {/* Destination Metrics */}
+                  <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
+                    <div>
+                      <span className="text-[#E8CBD8] block uppercase">Coordinates</span>
+                      <span className="text-[#FF9FC7] font-semibold">{activeDestination.coordinates}</span>
+                    </div>
+                    <div>
+                      <span className="text-[#E8CBD8] block uppercase">Elevation</span>
+                      <span className="text-[#FF9FC7] font-semibold">{activeDestination.elevation}</span>
+                    </div>
+                  </div>
+
+                  {/* Interactive Destination Switcher */}
+                  <div className="flex items-center gap-1.5 mt-3 pt-2.5 border-t border-white/5">
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-[#E8CBD8] mr-1">
+                      Select:
+                    </span>
+                    {featuredDestinations.map((dest, idx) => (
+                      <button
+                        key={dest.id}
+                        onClick={() => void handleSelectHeroDestination(dest)}
+                        className={`text-[11px] font-mono px-2.5 py-1 rounded-md transition-all duration-200 ${
+                          activeDestination.id === dest.id
+                            ? "bg-[#FF9FC7]/[0.25] border border-[#FF9FC7] text-[#FFFDFE] font-bold shadow-[0_0_12px_rgba(255,159,199,0.30)]"
+                            : "bg-white/[0.06] hover:bg-white/[0.12] text-[#E8CBD8] hover:text-[#FFFDFE] border border-[#FFD1E3]/20"
+                        }`}
+                      >
+                        0{idx + 1}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
               </div>
@@ -692,21 +960,22 @@ export default function Home() {
         </footer>
 
       </div>
+    </div>
 
-      {/* ========================================================================= */}
-      {/* 6. IMMERSIVE TRAVEL DISCOVERY MODAL (Bright Sakura Sunset Theme)           */}
-      {/* ========================================================================= */}
-      {isExplorerOpen && (
+    {/* ========================================================================= */}
+    {/* 6. IMMERSIVE TRAVEL DISCOVERY MODAL (Bright Sakura Sunset Theme)           */}
+    {/* ========================================================================= */}
+    {isExplorerOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/75 backdrop-blur-2xl animate-in fade-in duration-300"
           onClick={() => setIsExplorerOpen(false)}
         >
           <div
-            className="relative w-full max-w-2xl bg-[#23121e]/95 border border-[#FFD1E3]/35 rounded-3xl p-6 sm:p-9 shadow-[0_25px_70px_rgba(0,0,0,0.95)] text-left animate-in zoom-in-95 duration-200"
+            className="relative w-full max-w-2xl max-h-[90vh] overflow-y-auto custom-scrollbar bg-[#23121e]/95 border border-[#FFD1E3]/35 rounded-3xl p-6 sm:p-9 shadow-[0_25px_70px_rgba(0,0,0,0.95)] text-left animate-in zoom-in-95 duration-200"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
-            <div className="flex items-center justify-between pb-4 border-b border-white/10 mb-6">
+            <div className="flex items-center justify-between pb-4 border-b border-white/10 mb-5">
               <div>
                 <span className="text-[10px] font-mono tracking-[0.2em] text-[#FF9FC7] uppercase block mb-1">
                   TRIPORA INTELLIGENT DISCOVERY
@@ -716,90 +985,510 @@ export default function Home() {
                 </h3>
               </div>
               <button
+                type="button"
                 onClick={() => setIsExplorerOpen(false)}
+                aria-label="Close discovery modal"
                 className="w-9 h-9 rounded-full bg-white/5 hover:bg-white/10 text-zinc-300 hover:text-white flex items-center justify-center transition-colors text-sm"
               >
                 ✕
               </button>
             </div>
 
-            {/* AI Search Prompt Bar */}
-            <div className="mb-6">
-              <label className="block text-xs font-mono uppercase tracking-wider text-[#E8CBD8] mb-2">
-                Describe your desired travel mood or landscape:
-              </label>
-              <div className="relative">
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="e.g. Cherry blossom stroll through Kyoto lantern-lit temples..."
-                  className="w-full rounded-2xl bg-black/40 border border-white/20 px-4 py-3.5 text-sm text-[#FFFDFE] placeholder-zinc-400 focus:outline-none focus:border-[#FF9FC7] focus:ring-1 focus:ring-[#FF9FC7] font-sans"
-                />
+            {/* Modal Sub-Navigation Tabs */}
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                <button
+                  type="button"
+                  onClick={() => setModalTab("discover")}
+                  className={`text-[10px] sm:text-[11px] font-mono uppercase tracking-wider px-2.5 sm:px-3 py-1.5 rounded-full border whitespace-nowrap transition-all ${
+                    modalTab === "discover"
+                      ? "bg-[#FF9FC7]/25 border-[#FF9FC7] text-[#FFFDFE] font-semibold"
+                      : "bg-white/[0.04] border-white/10 text-[#E8CBD8] hover:text-white"
+                  }`}
+                >
+                  Discover &amp; Plan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModalTab("saved")}
+                  className={`text-[10px] sm:text-[11px] font-mono uppercase tracking-wider px-2.5 sm:px-3 py-1.5 rounded-full border whitespace-nowrap transition-all ${
+                    modalTab === "saved"
+                      ? "bg-[#FF9FC7]/25 border-[#FF9FC7] text-[#FFFDFE] font-semibold"
+                      : "bg-white/[0.04] border-white/10 text-[#E8CBD8] hover:text-white"
+                  }`}
+                >
+                  Saved ({favorites.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModalTab("trips")}
+                  className={`text-[10px] sm:text-[11px] font-mono uppercase tracking-wider px-2.5 sm:px-3 py-1.5 rounded-full border whitespace-nowrap transition-all ${
+                    modalTab === "trips"
+                      ? "bg-[#FF9FC7]/25 border-[#FF9FC7] text-[#FFFDFE] font-semibold"
+                      : "bg-white/[0.04] border-white/10 text-[#E8CBD8] hover:text-white"
+                  }`}
+                >
+                  My Trips ({trips.length})
+                </button>
               </div>
+              <Link
+                href="/trips"
+                onClick={() => setIsExplorerOpen(false)}
+                className="text-[11px] font-mono uppercase tracking-wider text-[#FF9FC7] hover:text-[#FFD1E3] transition-colors"
+              >
+                Full Trips View →
+              </Link>
             </div>
 
-            {/* Curated AI Journey Highlights */}
-            <div className="space-y-3 mb-6">
-              <span className="text-xs font-mono uppercase tracking-wider text-[#E8CBD8] block">
-                Featured Cinematic Expeditions:
-              </span>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {FEATURED_DESTINATIONS.map((dest) => (
-                  <div
-                    key={dest.id}
-                    onClick={() => {
-                      setActiveDestination(dest);
-                      setIsExplorerOpen(false);
-                    }}
-                    className="p-3.5 rounded-xl bg-white/[0.04] hover:bg-[#FF9FC7]/15 border border-white/10 hover:border-[#FF9FC7]/50 cursor-pointer transition-all duration-200 group"
-                  >
-                    <div className="flex items-center justify-between text-xs mb-1">
-                      <span className="font-semibold text-[#FFFDFE] group-hover:text-[#FFD1E3]">
-                        {dest.name}
-                      </span>
-                      <span className="text-[10px] font-mono text-[#E8CBD8]">
-                        {dest.elevation}
-                      </span>
+            {modalTab === "discover" && !generatedItinerary && (
+              <>
+                {/* Search & Mood Input Bar */}
+                <div className="mb-5">
+                  <label className="block text-xs font-mono uppercase tracking-wider text-[#E8CBD8] mb-2">
+                    Describe your desired travel mood or landscape:
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="e.g. Cherry blossom stroll through Kyoto lantern-lit temples..."
+                      className="w-full rounded-2xl bg-black/40 border border-white/20 px-4 py-3.5 pr-16 text-sm text-[#FFFDFE] placeholder-zinc-400 focus:outline-none focus:border-[#FF9FC7] focus:ring-1 focus:ring-[#FF9FC7] font-sans"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery("")}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-mono text-[#E8CBD8] hover:text-white px-2 py-1 rounded-md bg-white/5"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Curated AI Journey Highlights */}
+                <div className="space-y-3 mb-6">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-mono uppercase tracking-wider text-[#E8CBD8] block">
+                      {searchQuery.trim()
+                        ? `Matching Expeditions (${modalDestinations.length}):`
+                        : "Featured Cinematic Expeditions:"}
+                    </span>
+                    <span className="text-[10px] font-mono text-[#FF9FC7]">
+                      Selected: {activeDestination.name}
+                    </span>
+                  </div>
+
+                  {searchLoading && (
+                    <div className="p-5 rounded-xl bg-white/[0.03] border border-white/10 text-xs font-mono text-[#E8CBD8] text-center">
+                      Searching destinations...
                     </div>
-                    <p className="text-[11px] text-[#E8CBD8] line-clamp-1">
-                      {dest.highlight}
+                  )}
+
+                  {!searchLoading && searchError && (
+                    <div className="p-4 rounded-xl bg-[#FF6FAE]/10 border border-[#FF6FAE]/40 text-xs text-[#FFD1E3] flex items-center justify-between gap-3">
+                      <span>{searchError}</span>
+                      <button
+                        type="button"
+                        onClick={() => void fetchModalDestinations(searchQuery)}
+                        className="text-[11px] font-mono uppercase underline text-white"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+
+                  {!searchLoading && !searchError && modalDestinations.length === 0 && (
+                    <div className="p-6 rounded-xl bg-white/[0.03] border border-white/10 text-center space-y-2">
+                      <p className="text-sm text-[#FFFDFE] font-medium">
+                        No destinations matched &ldquo;{searchQuery}&rdquo;
+                      </p>
+                      <p className="text-xs text-[#E8CBD8]/80">
+                        Try searching for Kyoto, Dolomites, Agra, sunset, marble, or glacial lakes.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery("")}
+                        className="mt-1 inline-flex text-[11px] font-mono uppercase tracking-wider text-[#FF9FC7] hover:text-[#FFD1E3] underline"
+                      >
+                        Show all destinations
+                      </button>
+                    </div>
+                  )}
+
+                  {!searchLoading && !searchError && modalDestinations.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[280px] overflow-y-auto custom-scrollbar pr-1">
+                      {modalDestinations.map((dest) => {
+                        const isSelected = activeDestination.id === dest.id;
+                        const saved = isFavorite(dest.id);
+                        const cardImage = resolveDestinationImage(
+                          dest.id,
+                          dest.image || dest.image_url
+                        );
+                        return (
+                          <div
+                            key={dest.id}
+                            onClick={() => setActiveDestination(dest)}
+                            className={`p-3 rounded-xl cursor-pointer transition-all duration-200 group border flex items-center gap-3 ${
+                              isSelected
+                                ? "bg-[#FF9FC7]/20 border-[#FF9FC7] shadow-[0_0_16px_rgba(255,159,199,0.25)]"
+                                : "bg-white/[0.04] hover:bg-[#FF9FC7]/15 border-white/10 hover:border-[#FF9FC7]/50"
+                            }`}
+                          >
+                            {/* Destination Thumbnail */}
+                            <div className="relative w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden border border-white/15 flex-shrink-0 bg-black/30">
+                              <Image
+                                src={cardImage}
+                                alt={`${dest.name} — ${dest.region}`}
+                                fill
+                                sizes="72px"
+                                loading="lazy"
+                                className="object-cover transition-transform duration-300 group-hover:scale-105"
+                              />
+                            </div>
+
+                            {/* Card Info */}
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                                <span className="font-semibold text-[#FFFDFE] group-hover:text-[#FFD1E3] truncate">
+                                  {dest.name}
+                                </span>
+                                <div className="flex items-center gap-1.5 flex-shrink-0">
+                                  <span className="text-[10px] font-mono text-[#E8CBD8]">
+                                    {dest.elevation}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void toggleFavorite(dest.id);
+                                    }}
+                                    aria-label={saved ? `Remove ${dest.name} from favorites` : `Save ${dest.name} to favorites`}
+                                    title={saved ? "Saved to favorites" : "Save destination"}
+                                    className={`w-6 h-6 rounded-full flex items-center justify-center border transition-colors ${
+                                      saved
+                                        ? "bg-[#FF6FAE]/25 border-[#FF6FAE] text-[#FF6FAE]"
+                                        : "bg-white/5 border-white/15 text-white/60 hover:text-white"
+                                    }`}
+                                  >
+                                    <svg
+                                      className={`w-3 h-3 ${saved ? "fill-[#FF6FAE]" : "fill-none"}`}
+                                      viewBox="0 0 24 24"
+                                      stroke="currentColor"
+                                    >
+                                      <path
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                        strokeWidth={2}
+                                        d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z"
+                                      />
+                                    </svg>
+                                  </button>
+                                </div>
+                              </div>
+                              <p className="text-[11px] text-[#E8CBD8] line-clamp-2 leading-snug">
+                                {dest.highlight || dest.description}
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {tripError && (
+                  <div className="mb-4 p-3 rounded-xl bg-[#FF6FAE]/15 border border-[#FF6FAE]/40 text-xs text-[#FFD1E3]">
+                    {tripError}
+                  </div>
+                )}
+
+                {/* Modal Actions */}
+                <div className="flex items-center justify-between pt-4 border-t border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setIsExplorerOpen(false)}
+                    className="text-xs uppercase tracking-wider font-semibold text-[#E8CBD8] hover:text-[#FFFDFE]"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isPlanningTrip}
+                    onClick={() => void handleLaunchExperience()}
+                    className="btn-tripora-cta !py-2.5 !px-6 !text-xs disabled:opacity-60"
+                  >
+                    {isPlanningTrip ? "Synthesizing Itinerary..." : "Launch Experience →"}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {modalTab === "discover" && generatedItinerary && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-[10px] font-mono uppercase tracking-widest text-[#FF9FC7]">
+                      {generatedItinerary.bestWindow} • {generatedItinerary.pacing}
+                    </span>
+                    <h4 className="font-display font-bold text-xl text-[#FFFDFE] mt-0.5">
+                      {generatedItinerary.title}
+                    </h4>
+                    <p className="text-xs text-[#E8CBD8] mt-0.5">{generatedItinerary.subtitle}</p>
+                  </div>
+                  {tripSaveStatus && (
+                    <span className="text-[10px] font-mono px-2.5 py-1 rounded-full bg-[#FF9FC7]/15 border border-[#FF9FC7]/40 text-[#FFD1E3]">
+                      {tripSaveStatus.storage === "supabase" ? "Saved to Cloud" : "Saved Locally"}
+                    </span>
+                  )}
+                </div>
+
+                <div className="space-y-3 max-h-[340px] sm:max-h-[360px] overflow-y-auto custom-scrollbar pr-1">
+                  {generatedItinerary.days.map((day) => (
+                    <ItineraryDayCard
+                      key={day.day}
+                      destinationId={generatedItinerary.destinationId}
+                      destinationName={generatedItinerary.destinationName}
+                      day={day}
+                    />
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setGeneratedItinerary(null)}
+                    className="text-xs uppercase tracking-wider font-semibold text-[#E8CBD8] hover:text-[#FFFDFE]"
+                  >
+                    ← Plan Another
+                  </button>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Link
+                      href={`/custom-trips?destinationId=${encodeURIComponent(generatedItinerary.destinationId)}&mood=${encodeURIComponent(generatedItinerary.travelMood)}`}
+                      onClick={() => setIsExplorerOpen(false)}
+                      className="text-xs font-mono uppercase tracking-wider px-4 py-2 rounded-full bg-white/[0.07] hover:bg-white/[0.14] border border-[#FF9FC7]/40 text-[#FFD1E3]"
+                    >
+                      Request Quote →
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => setModalTab("trips")}
+                      className="text-xs font-mono uppercase tracking-wider px-4 py-2 rounded-full bg-white/[0.07] hover:bg-white/[0.14] border border-white/15 text-[#FFFDFE]"
+                    >
+                      View My Trips ({trips.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsExplorerOpen(false)}
+                      className="btn-tripora-cta !py-2 !px-5 !text-xs"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {modalTab === "saved" && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between text-xs font-mono text-[#E8CBD8]">
+                  <span>Saved Destinations ({favorites.length})</span>
+                  <span className="text-[#FF9FC7]">
+                    {storageMode === "supabase" ? "Cloud Synced" : "Local Storage"}
+                  </span>
+                </div>
+
+                {favorites.length === 0 ? (
+                  <div className="p-6 rounded-xl bg-white/[0.03] border border-white/10 text-center space-y-2">
+                    <p className="text-sm text-[#FFFDFE]">No saved destinations yet.</p>
+                    <p className="text-xs text-[#E8CBD8]/80">
+                      Tap the heart or bookmark icon on any destination card to save it here.
                     </p>
                   </div>
-                ))}
-              </div>
-            </div>
+                ) : (
+                  <div className="space-y-2.5 max-h-[300px] overflow-y-auto custom-scrollbar pr-1">
+                    {favorites.map((fav) => {
+                      const dest = fav.destination;
+                      const favImg = resolveDestinationImage(
+                        fav.destination_id,
+                        dest?.image || dest?.image_url
+                      );
+                      return (
+                        <div
+                          key={fav.destination_id}
+                          className="p-3 rounded-xl bg-white/[0.04] border border-white/10 flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="relative w-11 h-11 rounded-lg overflow-hidden border border-white/15 flex-shrink-0 bg-black/30">
+                              <Image
+                                src={favImg}
+                                alt={dest?.name || fav.destination_id}
+                                fill
+                                sizes="48px"
+                                loading="lazy"
+                                className="object-cover"
+                              />
+                            </div>
+                            <div className="min-w-0">
+                              <h4 className="font-semibold text-sm text-[#FFFDFE] truncate">
+                                {dest?.name || fav.destination_id}
+                              </h4>
+                              <p className="text-[11px] font-mono text-[#FF9FC7] truncate">
+                                {dest?.region || "Saved Destination"} • {dest?.season || "Curated"}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 flex-shrink-0">
+                            {dest && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveDestination(dest);
+                                  setGeneratedItinerary(null);
+                                  setModalTab("discover");
+                                }}
+                                className="text-[11px] font-mono uppercase px-3 py-1.5 rounded-full bg-[#FF9FC7]/20 border border-[#FF9FC7]/50 text-[#FFFDFE] hover:bg-[#FF9FC7]/30"
+                              >
+                                Plan
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void toggleFavorite(fav.destination_id)}
+                              className="text-[11px] font-mono uppercase px-3 py-1.5 rounded-full bg-white/5 border border-white/15 text-[#E8CBD8] hover:text-white"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
 
-            {/* Modal Actions */}
-            <div className="flex items-center justify-between pt-4 border-t border-white/10">
-              <button
-                type="button"
-                onClick={() => setIsExplorerOpen(false)}
-                className="text-xs uppercase tracking-wider font-semibold text-[#E8CBD8] hover:text-[#FFFDFE]"
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsExplorerOpen(false)}
-                className="btn-tripora-cta !py-2.5 !px-6 !text-xs"
-              >
-                Launch Experience →
-              </button>
-            </div>
+                <div className="flex items-center justify-between pt-4 border-t border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setModalTab("discover")}
+                    className="text-xs uppercase tracking-wider font-semibold text-[#E8CBD8] hover:text-[#FFFDFE]"
+                  >
+                    ← Back to Discovery
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsExplorerOpen(false)}
+                    className="btn-tripora-cta !py-2 !px-5 !text-xs"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {modalTab === "trips" && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between text-xs font-mono text-[#E8CBD8]">
+                  <span>Saved Trip Itineraries ({trips.length})</span>
+                  <span className="text-[#FF9FC7]">
+                    {storageMode === "supabase" ? "Cloud Synced" : "Local Storage"}
+                  </span>
+                </div>
+
+                {trips.length === 0 ? (
+                  <div className="p-6 rounded-xl bg-white/[0.03] border border-white/10 text-center space-y-2">
+                    <p className="text-sm text-[#FFFDFE]">No saved trips yet.</p>
+                    <p className="text-xs text-[#E8CBD8]/80">
+                      Select a destination and click Launch Experience to generate and save your first itinerary.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3 max-h-[300px] overflow-y-auto custom-scrollbar pr-1">
+                    {trips.map((trip) => {
+                      const isExpanded = expandedTripId === trip.id;
+                      return (
+                        <div
+                          key={trip.id}
+                          className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <h4 className="font-semibold text-sm text-[#FFFDFE] truncate">
+                                {trip.itinerary?.title || trip.destination?.name || trip.destination_id}
+                              </h4>
+                              <p className="text-[11px] font-mono text-[#FF9FC7] truncate">
+                                Mood: {trip.travel_mood}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2 flex-shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedTripId(isExpanded ? null : trip.id)
+                                }
+                                className="text-[11px] font-mono uppercase px-2.5 py-1 rounded-full bg-white/5 border border-white/15 text-[#E8CBD8] hover:text-white"
+                              >
+                                {isExpanded ? "Hide" : "View"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void deleteTrip(trip.id)}
+                                className="text-[11px] font-mono uppercase px-2.5 py-1 rounded-full bg-[#FF6FAE]/15 border border-[#FF6FAE]/40 text-[#FFD1E3] hover:bg-[#FF6FAE]/30"
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </div>
+
+                          {isExpanded && trip.itinerary?.days && (
+                            <div className="pt-2.5 border-t border-white/10 space-y-2.5">
+                              {trip.itinerary.days.map((day) => (
+                                <ItineraryDayCard
+                                  key={day.day}
+                                  destinationId={trip.destination_id}
+                                  destinationName={trip.destination?.name || trip.destination_id}
+                                  day={day}
+                                  compact
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between pt-4 border-t border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setModalTab("discover")}
+                    className="text-xs uppercase tracking-wider font-semibold text-[#E8CBD8] hover:text-[#FFFDFE]"
+                  >
+                    ← Plan New Trip
+                  </button>
+                  <Link
+                    href="/trips"
+                    onClick={() => setIsExplorerOpen(false)}
+                    className="btn-tripora-cta !py-2 !px-5 !text-xs"
+                  >
+                    Open My Trips →
+                  </Link>
+                </div>
+              </div>
+            )}
 
           </div>
         </div>
       )}
-    </div>
 
     {/* ========================================================================= */}
     {/* SECTION 1: TRIPORA INFINITE DESTINATION MARQUEE (Two Seamless Rows)       */}
     {/* ========================================================================= */}
-    <section className="relative z-30 w-full pt-6 sm:pt-8 pb-10 sm:pb-14 bg-[#09080B] border-t border-white/[0.06] overflow-hidden">
-      {/* Subtle atmospheric pink/lavender glow */}
-      <div className="absolute top-1/2 left-1/4 -translate-y-1/2 w-[550px] h-[550px] bg-[#FF9FC7]/[0.03] rounded-full blur-[140px] pointer-events-none" />
-      <div className="absolute top-1/2 right-1/4 -translate-y-1/2 w-[500px] h-[500px] bg-[#D9C7F2]/[0.03] rounded-full blur-[140px] pointer-events-none" />
+    <section id="destinations" className="relative z-30 w-full pt-6 sm:pt-8 pb-10 sm:pb-14 bg-[#09080B] border-t border-white/[0.06] overflow-hidden">
+      {/* Subtle atmospheric pink/lavender glow (radial gradient, zero blur pass) */}
+      <div className="absolute top-1/2 left-1/4 -translate-y-1/2 w-[550px] h-[550px] bg-[radial-gradient(circle,rgba(255,159,199,0.06)_0%,transparent_70%)] rounded-full pointer-events-none" />
+      <div className="absolute top-1/2 right-1/4 -translate-y-1/2 w-[500px] h-[500px] bg-[radial-gradient(circle,rgba(217,199,242,0.06)_0%,transparent_70%)] rounded-full pointer-events-none" />
 
       {/* Minimal Editorial Badge */}
       <div className="relative max-w-7xl mx-auto px-6 sm:px-10 lg:px-12 text-center mb-5 sm:mb-6">
@@ -814,9 +1503,11 @@ export default function Home() {
         {/* Row 1: Right -> Left (continuous marquee-left) */}
         <div className="animate-marquee-left flex items-center gap-4 sm:gap-6 pr-4 sm:pr-6">
           {[...TRIPORA_DESTINATIONS_ROW_1, ...TRIPORA_DESTINATIONS_ROW_1].map((dest, index) => (
-            <div
+            <button
+              type="button"
               key={`dest1-${index}`}
-              className="flex-shrink-0 flex items-center gap-3.5 px-6 py-3 rounded-full bg-[#140D17]/80 hover:bg-[#201323] border border-white/[0.08] hover:border-[#FF9FC7]/40 shadow-[0_4px_20px_rgba(0,0,0,0.35)] backdrop-blur-md transition-all duration-300 group cursor-default"
+              onClick={() => handleOpenDiscoveryModal(dest.name)}
+              className="flex-shrink-0 flex items-center gap-3.5 px-6 py-3 rounded-full bg-[#140D17]/92 hover:bg-[#201323] border border-white/[0.08] hover:border-[#FF9FC7]/40 shadow-[0_4px_20px_rgba(0,0,0,0.35)] transition-colors duration-300 group cursor-pointer"
             >
               <span className="font-display font-bold text-xs sm:text-sm tracking-[0.22em] uppercase text-[#FFFDFE] group-hover:text-[#FFD1E3] transition-colors whitespace-nowrap">
                 {dest.name}
@@ -827,16 +1518,18 @@ export default function Home() {
               <span className="text-xs text-[#FF6FAE] group-hover:scale-125 transition-transform">
                 {dest.mark}
               </span>
-            </div>
+            </button>
           ))}
         </div>
 
         {/* Row 2: Left -> Right (continuous marquee-right) */}
         <div className="animate-marquee-right flex items-center gap-4 sm:gap-6 pr-4 sm:pr-6">
           {[...TRIPORA_DESTINATIONS_ROW_2, ...TRIPORA_DESTINATIONS_ROW_2].map((dest, index) => (
-            <div
+            <button
+              type="button"
               key={`dest2-${index}`}
-              className="flex-shrink-0 flex items-center gap-3.5 px-6 py-3 rounded-full bg-[#140D17]/80 hover:bg-[#201323] border border-white/[0.08] hover:border-[#FF9FC7]/40 shadow-[0_4px_20px_rgba(0,0,0,0.35)] backdrop-blur-md transition-all duration-300 group cursor-default"
+              onClick={() => handleOpenDiscoveryModal(dest.name)}
+              className="flex-shrink-0 flex items-center gap-3.5 px-6 py-3 rounded-full bg-[#140D17]/92 hover:bg-[#201323] border border-white/[0.08] hover:border-[#FF9FC7]/40 shadow-[0_4px_20px_rgba(0,0,0,0.35)] transition-colors duration-300 group cursor-pointer"
             >
               <span className="font-display font-bold text-xs sm:text-sm tracking-[0.22em] uppercase text-[#FFFDFE] group-hover:text-[#FFD1E3] transition-colors whitespace-nowrap">
                 {dest.name}
@@ -847,7 +1540,7 @@ export default function Home() {
               <span className="text-xs text-[#FF6FAE] group-hover:scale-125 transition-transform">
                 {dest.mark}
               </span>
-            </div>
+            </button>
           ))}
         </div>
       </div>
@@ -856,11 +1549,11 @@ export default function Home() {
     {/* ========================================================================= */}
     {/* SECTION 2: TRIPORA BENTO TRAVEL GRID (Exact Structural Layout Reference)  */}
     {/* ========================================================================= */}
-    <section className="relative z-30 w-full py-20 sm:py-28 bg-[#09080B] text-[#FFFDFE] overflow-hidden">
-      {/* Subtle atmospheric glow background matching Tripora */}
-      <div className="absolute top-1/4 left-1/10 w-[600px] h-[600px] bg-[#FF9FC7]/[0.04] rounded-full blur-[160px] pointer-events-none" />
-      <div className="absolute bottom-1/4 right-1/10 w-[650px] h-[650px] bg-[#D9C7F2]/[0.04] rounded-full blur-[170px] pointer-events-none" />
-      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[800px] h-[800px] bg-[#FF6FAE]/[0.025] rounded-full blur-[200px] pointer-events-none" />
+    <section id="experiences" className="relative z-30 w-full py-20 sm:py-28 bg-[#09080B] text-[#FFFDFE] overflow-hidden">
+      {/* Subtle atmospheric glow background matching Tripora (radial gradients, zero blur pass) */}
+      <div className="absolute top-1/4 left-1/10 w-[600px] h-[600px] bg-[radial-gradient(circle,rgba(255,159,199,0.07)_0%,transparent_70%)] rounded-full pointer-events-none" />
+      <div className="absolute bottom-1/4 right-1/10 w-[650px] h-[650px] bg-[radial-gradient(circle,rgba(217,199,242,0.07)_0%,transparent_70%)] rounded-full pointer-events-none" />
+      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[800px] h-[800px] bg-[radial-gradient(circle,rgba(255,111,174,0.05)_0%,transparent_70%)] rounded-full pointer-events-none" />
 
       <div className="relative max-w-7xl mx-auto px-6 sm:px-10 lg:px-12">
         {/* Editorial Section Header */}
@@ -1041,7 +1734,8 @@ export default function Home() {
                 src="/tripora-kyoto.jpg"
                 alt="Kyoto traditional street with cherry blossoms at twilight"
                 fill
-                priority
+                loading="lazy"
+                sizes="(max-width: 1024px) 100vw, 50vw"
                 className="object-cover object-center filter brightness-[1.02] contrast-[1.03] group-hover:scale-105 transition-transform duration-700"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-[#09080B]/90 via-[#09080B]/35 to-transparent pointer-events-none" />
@@ -1243,7 +1937,7 @@ export default function Home() {
     {/* ========================================================================= */}
     {/* TRIPORA GLOBAL LUXURY FOOTER                                              */}
     {/* ========================================================================= */}
-    <footer className="relative z-30 w-full bg-[#08070A] border-t border-white/[0.08] py-14 sm:py-20 px-6 sm:px-10 lg:px-12 text-[#E8CBD8]/80">
+    <footer id="about" className="relative z-30 w-full bg-[#08070A] border-t border-white/[0.08] py-14 sm:py-20 px-6 sm:px-10 lg:px-12 text-[#E8CBD8]/80">
       <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-start md:items-center justify-between gap-8">
         <div>
           <div className="flex items-center gap-3 mb-2">
@@ -1260,15 +1954,48 @@ export default function Home() {
         </div>
 
         <div className="flex flex-wrap items-center gap-6 sm:gap-10 text-xs font-mono tracking-widest uppercase">
-          <a href="#destinations" className="hover:text-[#FF9FC7] transition-colors">
+          <a
+            href="#destinations"
+            onClick={(e) => {
+              e.preventDefault();
+              scrollToSection("destinations");
+            }}
+            className="hover:text-[#FF9FC7] transition-colors"
+          >
             Destinations
           </a>
-          <a href="#experiences" className="hover:text-[#FF9FC7] transition-colors">
+          <a
+            href="#experiences"
+            onClick={(e) => {
+              e.preventDefault();
+              scrollToSection("experiences");
+            }}
+            className="hover:text-[#FF9FC7] transition-colors"
+          >
             Experiences
           </a>
-          <a href="#explore" className="hover:text-[#FF9FC7] transition-colors">
+          <a
+            href="#explore"
+            onClick={(e) => {
+              e.preventDefault();
+              scrollToSection("explore");
+            }}
+            className="hover:text-[#FF9FC7] transition-colors"
+          >
             Agra Explorer
           </a>
+          <Link href="/packages" className="hover:text-[#FF9FC7] transition-colors">
+            Packages
+          </Link>
+          <Link href="/custom-trips" className="hover:text-[#FF9FC7] transition-colors">
+            Custom Quotes
+          </Link>
+          <Link href="/bookings" className="hover:text-[#FF9FC7] transition-colors">
+            My Bookings
+          </Link>
+          <Link href="/trips" className="hover:text-[#FF9FC7] transition-colors">
+            My Trips
+          </Link>
           <span className="text-white/20">|</span>
           <span className="text-[#FFD1E3]">© 2026 TRIPORA EXPEDITIONS</span>
         </div>

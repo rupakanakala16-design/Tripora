@@ -1,0 +1,1574 @@
+"use client";
+
+import React, { Suspense, use, useCallback, useEffect, useState } from "react";
+import Image from "next/image";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import {
+  calculatePaymentAmounts,
+  getAdvancePaymentPercent,
+} from "@/lib/booking-pricing";
+import {
+  formatBookingStatusLabel,
+  formatINR,
+  formatPaymentMethodLabel,
+  formatPaymentPlanLabel,
+  formatPaymentStatusLabel,
+  isBookingFullyPaid,
+  isBookingPartiallyPaid,
+  type BookingRecord,
+  type DemoPaymentMethodId,
+  type DemoPaymentOutcome,
+  type PaymentPlan,
+} from "@/lib/booking-types";
+import BookingHeader from "../../../components/BookingHeader";
+
+interface UpiOption {
+  id: DemoPaymentMethodId;
+  label: string;
+  badge: string;
+  description: string;
+  accent: string;
+}
+
+const UPI_OPTIONS: UpiOption[] = [
+  {
+    id: "upi_gpay",
+    label: "Google Pay",
+    badge: "GPay",
+    description: "Simulated instant UPI approval via Google Pay",
+    accent: "from-[#4285F4]/25 to-[#34A853]/20 border-[#4285F4]/45",
+  },
+  {
+    id: "upi_phonepe",
+    label: "PhonePe",
+    badge: "Pe",
+    description: "Simulated instant UPI approval via PhonePe",
+    accent: "from-[#5F259F]/30 to-[#A855F7]/20 border-[#A855F7]/45",
+  },
+  {
+    id: "upi_paytm",
+    label: "Paytm",
+    badge: "Paytm",
+    description: "Simulated UPI & wallet flow via Paytm",
+    accent: "from-[#00BAF2]/25 to-[#002970]/25 border-[#00BAF2]/45",
+  },
+  {
+    id: "upi_other",
+    label: "Other UPI Apps",
+    badge: "UPI+",
+    description: "BHIM, Amazon Pay, CRED or WhatsApp Pay UPI",
+    accent: "from-[#A855F7]/25 to-[#FF9FC7]/20 border-[#A855F7]/45",
+  },
+  {
+    id: "upi_id",
+    label: "UPI ID",
+    badge: "@upi",
+    description: "Enter an illustrative demo UPI handle (no PIN needed)",
+    accent: "from-[#FF9FC7]/20 to-[#16B8B0]/20 border-[#FF9FC7]/45",
+  },
+  {
+    id: "upi_qr",
+    label: "QR Code",
+    badge: "QR",
+    description: "Preview simulated Tripora QR code checkout",
+    accent: "from-[#16B8B0]/25 to-[#59416F]/25 border-[#16B8B0]/45",
+  },
+];
+
+const OTHER_UPI_APPS = [
+  "BHIM UPI",
+  "Amazon Pay UPI",
+  "CRED UPI",
+  "WhatsApp Pay UPI",
+] as const;
+
+const DEMO_CARDS = {
+  card_credit: [
+    { id: "Visa Demo •••• 4242", label: "Visa Platinum (Demo)", mask: "•••• •••• •••• 4242", exp: "12/29" },
+    { id: "Mastercard Demo •••• 5555", label: "Mastercard World (Demo)", mask: "•••• •••• •••• 5555", exp: "08/30" },
+  ],
+  card_debit: [
+    { id: "RuPay Demo •••• 9912", label: "RuPay Select Debit (Demo)", mask: "•••• •••• •••• 9912", exp: "05/29" },
+    { id: "Visa Debit Demo •••• 1111", label: "Visa Classic Debit (Demo)", mask: "•••• •••• •••• 1111", exp: "11/28" },
+  ],
+} as const;
+
+const DEMO_BANKS = [
+  { id: "HDFC Bank", short: "HDFC", tag: "Popular Bank" },
+  { id: "ICICI Bank", short: "ICICI", tag: "Popular Bank" },
+  { id: "State Bank of India", short: "SBI", tag: "Popular Bank" },
+  { id: "Axis Bank", short: "AXIS", tag: "Popular Bank" },
+  { id: "Kotak Mahindra Bank", short: "KOTAK", tag: "Popular Bank" },
+] as const;
+
+const ALL_NET_BANKS = [
+  "HDFC Bank",
+  "ICICI Bank",
+  "State Bank of India",
+  "Axis Bank",
+  "Kotak Mahindra Bank",
+  "Punjab National Bank",
+  "Bank of Baroda",
+  "Canara Bank",
+  "IndusInd Bank",
+  "IDFC FIRST Bank",
+  "Yes Bank",
+] as const;
+
+type GatewayMode = "checking" | "razorpay_test" | "demo_mode" | "unavailable";
+
+interface RazorpaySuccessPayload {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}
+
+interface RazorpayFailedEvent {
+  error?: {
+    code?: string;
+    description?: string;
+  };
+}
+
+interface RazorpayWindowInstance {
+  on: (event: string, handler: (response: RazorpayFailedEvent) => void) => void;
+  open: () => void;
+}
+
+type RazorpayWindowConstructor = new (options: Record<string, unknown>) => RazorpayWindowInstance;
+
+function loadRazorpayCheckoutScript(): Promise<boolean> {
+  if (typeof window === "undefined") return Promise.resolve(false);
+  const w = window as unknown as { Razorpay?: RazorpayWindowConstructor };
+  if (w.Razorpay) return Promise.resolve(true);
+
+  return new Promise((resolve) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://checkout.razorpay.com/v1/checkout.js"]'
+    );
+    if (existing) {
+      existing.addEventListener("load", () => resolve(true), { once: true });
+      existing.addEventListener("error", () => resolve(false), { once: true });
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = "https://checkout.razorpay.com/v1/checkout.js";
+    script.async = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
+
+function mapMethodToRazorpayHint(method: DemoPaymentMethodId): "upi" | "card" | "netbanking" {
+  if (method === "card_credit" || method === "card_debit") return "card";
+  if (method === "net_banking") return "netbanking";
+  return "upi";
+}
+
+function CheckoutContent({ bookingId }: { bookingId: string }) {
+  const searchParams = useSearchParams();
+  const router = useRouter();
+
+  const [booking, setBooking] = useState<BookingRecord | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [accessDenied, setAccessDenied] = useState(false);
+
+  const [gatewayMode, setGatewayMode] = useState<GatewayMode>("checking");
+  const [selectedPlan, setSelectedPlan] = useState<PaymentPlan>("full");
+  const [selectedMethod, setSelectedMethod] = useState<DemoPaymentMethodId>("upi_gpay");
+  const [selectedOtherUpiApp, setSelectedOtherUpiApp] = useState<string>(OTHER_UPI_APPS[0]);
+  const [demoUpiId, setDemoUpiId] = useState("traveller.demo@upi");
+  const [selectedCreditPreset, setSelectedCreditPreset] = useState<string>(
+    DEMO_CARDS.card_credit[0].id
+  );
+  const [selectedDebitPreset, setSelectedDebitPreset] = useState<string>(
+    DEMO_CARDS.card_debit[0].id
+  );
+  const [selectedBank, setSelectedBank] = useState<string>(DEMO_BANKS[0].id);
+
+  const [step, setStep] = useState<"select" | "processing" | "confirm_demo">("select");
+  const [processingLabel, setProcessingLabel] = useState<string>(
+    "Preparing secure payment checkout..."
+  );
+  const [processingOutcome, setProcessingOutcome] = useState<DemoPaymentOutcome | null>(null);
+  const [checkoutNotice, setCheckoutNotice] = useState<{
+    type: "error" | "pending" | "info";
+    text: string;
+  } | null>(null);
+
+  // Guest recovery state if cookie isn't matched
+  const [lookupRef, setLookupRef] = useState("");
+  const [lookupEmail, setLookupEmail] = useState("");
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [verifyingLookup, setVerifyingLookup] = useState(false);
+
+  const resolveToken = useCallback(() => {
+    const paramToken = searchParams.get("token");
+    if (paramToken) return paramToken;
+    try {
+      return sessionStorage.getItem(`tripora_booking_token_${bookingId}`) || "";
+    } catch {
+      return "";
+    }
+  }, [bookingId, searchParams]);
+
+  const token = resolveToken();
+  const tokenQuery = token ? `?token=${encodeURIComponent(token)}` : "";
+  const tokenAmp = token ? `&token=${encodeURIComponent(token)}` : "";
+
+  const loadBooking = useCallback(
+    async (explicitToken?: string) => {
+      const tk = explicitToken ?? resolveToken();
+      const q = tk ? `?token=${encodeURIComponent(tk)}` : "";
+      try {
+        const res = await fetch(`/api/bookings/${encodeURIComponent(bookingId)}${q}`, {
+          cache: "no-store",
+        });
+        const json = await res.json();
+        if (res.status === 401 || res.status === 403) {
+          setAccessDenied(true);
+          setErrorMsg(null);
+          return;
+        }
+        if (!res.ok) {
+          setErrorMsg(json.error || "Unable to load booking checkout.");
+          return;
+        }
+        const b = json.booking as BookingRecord;
+        setBooking(b);
+        const queryPlan = searchParams.get("plan");
+        if (queryPlan === "advance" || queryPlan === "full") {
+          setSelectedPlan(queryPlan);
+        } else {
+          setSelectedPlan(b.payment_plan === "advance" ? "advance" : "full");
+        }
+        setAccessDenied(false);
+        setErrorMsg(null);
+      } catch {
+        setErrorMsg("Network error loading booking checkout details.");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [bookingId, resolveToken, searchParams]
+  );
+
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      await Promise.resolve();
+      if (!active) return;
+      const [, statusRes] = await Promise.all([
+        loadBooking(),
+        fetch("/api/payments/status", { cache: "no-store" }).catch(() => null),
+      ]);
+      if (!active) return;
+      if (statusRes && statusRes.ok) {
+        const statusJson = await statusRes.json().catch(() => null);
+        if (statusJson?.provider === "razorpay_test") {
+          setGatewayMode("razorpay_test");
+        } else if (statusJson?.demoModeAllowed) {
+          setGatewayMode("demo_mode");
+        } else {
+          setGatewayMode("unavailable");
+        }
+      } else {
+        setGatewayMode("demo_mode");
+      }
+    };
+    void init();
+    return () => {
+      active = false;
+    };
+  }, [loadBooking]);
+
+  const handleLookupUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setVerifyingLookup(true);
+    setLookupError(null);
+    try {
+      const res = await fetch("/api/bookings/lookup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bookingReference: lookupRef, email: lookupEmail }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setLookupError(json.error || "Verification failed.");
+        return;
+      }
+      const nextToken = json.accessToken as string;
+      try {
+        sessionStorage.setItem(`tripora_booking_token_${bookingId}`, nextToken);
+      } catch {
+        // Ignore storage error
+      }
+      setLoading(true);
+      await loadBooking(nextToken);
+    } catch {
+      setLookupError("Network error verifying booking reference.");
+    } finally {
+      setVerifyingLookup(false);
+    }
+  };
+
+  const getMethodDetail = (): string => {
+    switch (selectedMethod) {
+      case "upi_other":
+        return selectedOtherUpiApp;
+      case "upi_id":
+        return demoUpiId.trim() || "traveller.demo@upi";
+      case "card_credit":
+        return selectedCreditPreset;
+      case "card_debit":
+        return selectedDebitPreset;
+      case "net_banking":
+        return selectedBank;
+      case "upi_qr":
+        return "Simulated QR Preview";
+      default:
+        return "Instant Demo Flow";
+    }
+  };
+
+  const getAttemptPlan = () => {
+    if (!booking) return selectedPlan;
+    const amountPaidNow = Math.max(0, Math.round(Number(booking.amount_paid) || 0));
+    const isPartially =
+      isBookingPartiallyPaid(booking.payment_status) ||
+      (amountPaidNow > 0 && amountPaidNow < booking.total_amount);
+    return isPartially ? "remaining_balance" : selectedPlan;
+  };
+
+  const launchRazorpayCheckout = async () => {
+    if (!booking) return;
+    setProcessingLabel("Creating verified Razorpay Test order on server...");
+    setStep("processing");
+
+    try {
+      const requestPlan = getAttemptPlan();
+      const orderRes = await fetch("/api/payments/razorpay/create-order", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { "x-booking-token": token } : {}),
+        },
+        body: JSON.stringify({
+          bookingId: booking.id,
+          paymentPlan: requestPlan,
+          accessToken: token || undefined,
+        }),
+      });
+      const orderJson = await orderRes.json();
+
+      if (!orderRes.ok) {
+        if (orderJson?.code === "RAZORPAY_NOT_CONFIGURED") {
+          setGatewayMode("demo_mode");
+          setStep("confirm_demo");
+          setCheckoutNotice({
+            type: "info",
+            text: "Razorpay gateway credentials are not configured on this server. Switched safely to Demo Checkout mode.",
+          });
+          return;
+        }
+        setStep("select");
+        setCheckoutNotice({
+          type: "error",
+          text: orderJson?.error || "Could not create Razorpay test payment order.",
+        });
+        return;
+      }
+
+      const loaded = await loadRazorpayCheckoutScript();
+      const RazorpayCtor = (
+        window as unknown as { Razorpay?: RazorpayWindowConstructor }
+      ).Razorpay;
+
+      if (!loaded || !RazorpayCtor) {
+        setStep("select");
+        setCheckoutNotice({
+          type: "error",
+          text: "Could not load Razorpay Checkout SDK. Please check network connectivity and retry.",
+        });
+        return;
+      }
+
+      const methodHint = mapMethodToRazorpayHint(selectedMethod);
+      setProcessingLabel(`Waiting for ${formatPaymentMethodLabel(selectedMethod)} completion in Razorpay...`);
+
+      const rzp = new RazorpayCtor({
+        key: orderJson.keyId,
+        amount: orderJson.amountPaise,
+        currency: orderJson.currency || "INR",
+        name: "Tripora",
+        description: `${orderJson.tripTitle || booking.trip_title} (${orderJson.bookingReference || booking.booking_reference})`,
+        order_id: orderJson.orderId,
+        prefill: {
+          ...(orderJson.prefill || {}),
+          method: methodHint,
+        },
+        notes: {
+          bookingId: booking.id,
+          bookingReference: booking.booking_reference,
+          selectedUiMethod: selectedMethod,
+        },
+        theme: { color: "#16B8B0" },
+        handler: async (response: RazorpaySuccessPayload) => {
+          setProcessingLabel("Verifying Razorpay cryptographic signature on server...");
+          setStep("processing");
+          try {
+            const verifyRes = await fetch("/api/payments/razorpay/verify", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                ...(token ? { "x-booking-token": token } : {}),
+              },
+              body: JSON.stringify({
+                bookingId: booking.id,
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_signature: response.razorpay_signature,
+                accessToken: token || undefined,
+              }),
+            });
+            const verifyJson = await verifyRes.json();
+            if (!verifyRes.ok) {
+              setStep("select");
+              setCheckoutNotice({
+                type: "error",
+                text: verifyJson?.error || "Server signature verification failed.",
+              });
+              return;
+            }
+            router.push(
+              `/bookings/${encodeURIComponent(booking.id)}/payment-success?orderId=${encodeURIComponent(
+                response.razorpay_order_id
+              )}&paymentId=${encodeURIComponent(
+                response.razorpay_payment_id
+              )}&method=${encodeURIComponent(selectedMethod)}${tokenAmp}`
+            );
+          } catch {
+            setStep("select");
+            setCheckoutNotice({
+              type: "error",
+              text: "Network error verifying payment signature. Please verify from booking status or retry.",
+            });
+          }
+        },
+        modal: {
+          ondismiss: async () => {
+            await fetch("/api/payments/razorpay/fail", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                ...(token ? { "x-booking-token": token } : {}),
+              },
+              body: JSON.stringify({
+                bookingId: booking.id,
+                razorpay_order_id: orderJson.orderId,
+                outcome: "cancelled",
+                failureReason: "Customer closed Razorpay checkout before completing payment.",
+                accessToken: token || undefined,
+              }),
+            }).catch(() => null);
+            setStep("select");
+            setCheckoutNotice({
+              type: "pending",
+              text: "Checkout window was closed before completing payment. You can select any payment method and retry anytime.",
+            });
+          },
+        },
+      });
+
+      rzp.on("payment.failed", async (failedEvent: RazorpayFailedEvent) => {
+        const reason =
+          failedEvent?.error?.description || "Payment was declined by the test payment gateway.";
+        await fetch("/api/payments/razorpay/fail", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { "x-booking-token": token } : {}),
+          },
+          body: JSON.stringify({
+            bookingId: booking.id,
+            razorpay_order_id: orderJson.orderId,
+            outcome: "failed",
+            failureCode: failedEvent?.error?.code,
+            failureReason: reason,
+            accessToken: token || undefined,
+          }),
+        }).catch(() => null);
+        router.push(
+          `/bookings/${encodeURIComponent(booking.id)}/payment-failed?orderId=${encodeURIComponent(
+            orderJson.orderId
+          )}&reason=${encodeURIComponent(reason)}${tokenAmp}`
+        );
+      });
+
+      rzp.open();
+    } catch {
+      setStep("select");
+      setCheckoutNotice({
+        type: "error",
+        text: "Network error initializing Razorpay Test Checkout.",
+      });
+    }
+  };
+
+  const handleContinueToPayment = () => {
+    setCheckoutNotice(null);
+    if (selectedMethod === "upi_id") {
+      const clean = demoUpiId.trim();
+      if (!clean || !clean.includes("@") || clean.length < 5) {
+        setCheckoutNotice({
+          type: "error",
+          text: "Please enter a valid UPI handle (for example: traveller.demo@upi).",
+        });
+        return;
+      }
+    }
+
+    if (gatewayMode === "razorpay_test") {
+      void launchRazorpayCheckout();
+      return;
+    }
+
+    if (gatewayMode === "unavailable") {
+      setCheckoutNotice({
+        type: "error",
+        text: "Payment gateway is currently unavailable under current server configuration.",
+      });
+      return;
+    }
+
+    setProcessingLabel(
+      `Initializing ${formatPaymentMethodLabel(selectedMethod)} Demo Checkout...`
+    );
+    setStep("processing");
+    window.setTimeout(() => {
+      setStep("confirm_demo");
+    }, 350);
+  };
+
+  const handleSimulateOutcome = async (outcome: DemoPaymentOutcome) => {
+    if (!booking) return;
+    setCheckoutNotice(null);
+    setProcessingOutcome(outcome);
+
+    const requestPlan = getAttemptPlan();
+
+    try {
+      const res = await fetch("/api/payments/demo/process", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { "x-booking-token": token } : {}),
+        },
+        body: JSON.stringify({
+          bookingId: booking.id,
+          paymentPlan: requestPlan,
+          methodId: selectedMethod,
+          methodDetail: getMethodDetail(),
+          outcome,
+          accessToken: token || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setCheckoutNotice({
+          type: "error",
+          text: json.error || "Unable to complete simulated demo payment.",
+        });
+        setProcessingOutcome(null);
+        return;
+      }
+
+      const updatedBooking = json.booking as BookingRecord;
+      setBooking(updatedBooking);
+      setProcessingOutcome(null);
+
+      if (outcome === "success") {
+        router.push(
+          `/bookings/${encodeURIComponent(booking.id)}/payment-success?mode=demo&orderId=${encodeURIComponent(
+            json.payment?.razorpay_order_id || ""
+          )}&paymentId=${encodeURIComponent(
+            json.payment?.razorpay_payment_id || ""
+          )}&method=${encodeURIComponent(selectedMethod)}${tokenAmp}`
+        );
+        return;
+      }
+
+      if (outcome === "pending") {
+        setStep("select");
+        setCheckoutNotice({
+          type: "pending",
+          text: `DEMO MODE: ${formatPaymentMethodLabel(selectedMethod)} attempt recorded as Pending (Ref: ${json.payment?.razorpay_order_id}). No real funds were moved — you can retry or simulate completion anytime.`,
+        });
+        return;
+      }
+
+      router.push(
+        `/bookings/${encodeURIComponent(booking.id)}/payment-failed?mode=demo&outcome=failed&orderId=${encodeURIComponent(
+          json.payment?.razorpay_order_id || ""
+        )}&reason=${encodeURIComponent(
+          `DEMO MODE: Simulated ${formatPaymentMethodLabel(selectedMethod)} payment declined for demonstration.`
+        )}${tokenAmp}`
+      );
+    } catch {
+      setCheckoutNotice({
+        type: "error",
+        text: "Network error during simulated checkout. Please try again.",
+      });
+      setProcessingOutcome(null);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="max-w-6xl mx-auto px-6 py-16 text-center text-xs font-mono text-[#E8CBD8]">
+        Loading Tripora checkout &amp; server-verified pricing...
+      </div>
+    );
+  }
+
+  if (accessDenied) {
+    return (
+      <div className="max-w-xl mx-auto px-6 py-14">
+        <section className="bento-card-glass p-8 space-y-5">
+          <div>
+            <span className="text-[10px] font-mono uppercase tracking-widest text-[#FF9FC7]">
+              PROTECTED CHECKOUT
+            </span>
+            <h1 className="font-display font-bold text-2xl text-[#FFFDFE] mt-1">
+              Verify Booking Reference &amp; Email
+            </h1>
+            <p className="text-xs text-[#E8CBD8]/80 mt-2">
+              Enter your Tripora Booking Reference and primary traveller email to proceed to checkout.
+            </p>
+          </div>
+          <form onSubmit={handleLookupUnlock} className="space-y-4">
+            <input
+              type="text"
+              required
+              value={lookupRef}
+              onChange={(e) => setLookupRef(e.target.value)}
+              placeholder="TRP-2026-XXXXXX"
+              className="w-full rounded-xl bg-black/50 border border-white/20 px-4 py-3 text-sm text-[#FFFDFE] font-mono"
+            />
+            <input
+              type="email"
+              required
+              value={lookupEmail}
+              onChange={(e) => setLookupEmail(e.target.value)}
+              placeholder="you@example.com"
+              className="w-full rounded-xl bg-black/50 border border-white/20 px-4 py-3 text-sm text-[#FFFDFE]"
+            />
+            {lookupError && <p className="text-xs font-mono text-[#FF9FC7]">{lookupError}</p>}
+            <button
+              type="submit"
+              disabled={verifyingLookup}
+              className="btn-tripora-cta w-full justify-center !py-3 !text-xs"
+            >
+              {verifyingLookup ? "Verifying..." : "Unlock Checkout →"}
+            </button>
+          </form>
+        </section>
+      </div>
+    );
+  }
+
+  if (errorMsg || !booking) {
+    return (
+      <div className="max-w-3xl mx-auto px-6 py-14">
+        <div className="bento-card-glass p-10 text-center space-y-4">
+          <p className="text-base text-[#FFD1E3]">{errorMsg || "Booking not found."}</p>
+          <Link href="/bookings" className="btn-tripora-cta inline-flex !py-2.5 !px-6 !text-xs">
+            Return to My Bookings
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  const totalAmount = Math.round(Number(booking.total_amount) || 0);
+  const amountPaid = Math.max(0, Math.round(Number(booking.amount_paid) || 0));
+  const advancePercent = getAdvancePaymentPercent(booking.advance_percent);
+  const fullyPaid = isBookingFullyPaid(booking.payment_status);
+  const partiallyPaid =
+    isBookingPartiallyPaid(booking.payment_status) ||
+    (amountPaid > 0 && amountPaid < totalAmount);
+
+  const fullBreakdown = calculatePaymentAmounts({
+    totalAmount,
+    amountPaid: 0,
+    requestedPlan: "full",
+    advancePercent,
+  });
+  const advanceBreakdown = calculatePaymentAmounts({
+    totalAmount,
+    amountPaid: 0,
+    requestedPlan: "advance",
+    advancePercent,
+  });
+  const activeBreakdown = calculatePaymentAmounts({
+    totalAmount,
+    amountPaid,
+    requestedPlan: partiallyPaid ? "remaining_balance" : selectedPlan,
+    advancePercent,
+  });
+
+  const isEligible =
+    booking.booking_status !== "cancelled" &&
+    booking.booking_status !== "rejected" &&
+    !fullyPaid &&
+    booking.payment_status !== "refunded" &&
+    activeBreakdown.amountPayableNow > 0;
+
+  return (
+    <div className="relative z-10 max-w-7xl mx-auto px-6 sm:px-10 lg:px-12 py-10 space-y-7">
+      {/* Top Action Breadcrumb & Demo Warning Banner */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <Link
+          href={`/bookings/${encodeURIComponent(booking.id)}${tokenQuery}`}
+          data-testid="back-to-booking-link"
+          className="inline-flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-[#E8CBD8] hover:text-[#FFFDFE] transition-colors"
+        >
+          ← Back to Booking ({booking.booking_reference})
+        </Link>
+
+        <div
+          data-testid="demo-mode-banner"
+          className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-[11px] font-mono ${
+            gatewayMode === "razorpay_test"
+              ? "bg-emerald-500/15 border-emerald-400/50 text-emerald-200"
+              : "bg-[#16B8B0]/15 border-[#16B8B0]/50 text-[#7EEAE4]"
+          }`}
+        >
+          <span
+            className={`w-2 h-2 rounded-full animate-pulse ${
+              gatewayMode === "razorpay_test" ? "bg-emerald-400" : "bg-[#16B8B0]"
+            }`}
+          />
+          <span>
+            {gatewayMode === "razorpay_test"
+              ? "RAZORPAY TEST MODE • SERVER-VERIFIED CHECKOUT"
+              : "DEMO MODE • STUDENT PROJECT SIMULATION (NO REAL MONEY TRANSFERRED)"}
+          </span>
+        </div>
+      </div>
+
+      {/* Paid / Cancelled Notice if not eligible */}
+      {!isEligible ? (
+        <section className="bento-card-glass p-8 sm:p-10 text-center space-y-4">
+          <span className="inline-flex px-3 py-1 rounded-full bg-white/10 border border-white/20 text-[11px] font-mono uppercase text-[#FFD1E3]">
+            {fullyPaid
+              ? "BOOKING ALREADY SETTLED IN FULL"
+              : `BOOKING ${formatBookingStatusLabel(booking.booking_status).toUpperCase()}`}
+          </span>
+          <h1 className="font-display font-bold text-3xl text-[#FFFDFE]">
+            {fullyPaid
+              ? `Payment Complete (${formatINR(totalAmount)})`
+              : "Checkout Unavailable for This Reservation"}
+          </h1>
+          <p className="text-xs sm:text-sm text-[#E8CBD8]/85 max-w-xl mx-auto">
+            {fullyPaid
+              ? "This trip reservation has already been paid in full. You can inspect your receipt or booking dossier anytime."
+              : "Cancelled, rejected, or refunded bookings cannot accept new checkout payments."}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            {fullyPaid && (
+              <Link
+                href={`/bookings/${encodeURIComponent(booking.id)}/payment-success${tokenQuery}`}
+                className="btn-tripora-cta !py-3 !px-6 !text-xs"
+              >
+                View Payment Receipt →
+              </Link>
+            )}
+            <Link
+              href={`/bookings/${encodeURIComponent(booking.id)}${tokenQuery}`}
+              className="px-5 py-3 rounded-full bg-white/[0.07] hover:bg-white/[0.14] border border-white/15 text-xs font-mono uppercase text-[#E8CBD8]"
+            >
+              ← Return to Booking Details
+            </Link>
+          </div>
+        </section>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+          {/* LEFT 7 COLS: Payment Amount Option + Payment Method Selection / Demo Screen */}
+          <div className="lg:col-span-7 space-y-6">
+            {/* Step 1: Payment Plan Selector (Full vs Advance) */}
+            <section className="bento-card-glass p-6 sm:p-7 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-[10px] font-mono uppercase tracking-widest text-[#FF9FC7]">
+                    STEP 1 • SERVER-CALCULATED AMOUNT
+                  </span>
+                  <h2 className="font-display font-bold text-xl text-[#FFFDFE] mt-0.5">
+                    {partiallyPaid
+                      ? "Settle Remaining Booking Balance"
+                      : "Choose Payment Schedule"}
+                  </h2>
+                </div>
+                <span className="text-[11px] font-mono text-[#7EEAE4]">
+                  Trusted Server Total: {formatINR(totalAmount)}
+                </span>
+              </div>
+
+              {partiallyPaid ? (
+                <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-300/40 flex flex-wrap items-center justify-between gap-4 text-xs">
+                  <div>
+                    <span className="font-semibold text-amber-200 block">
+                      Advance Already Paid: {formatINR(amountPaid)}
+                    </span>
+                    <span className="text-[#E8CBD8]/80 font-mono text-[11px]">
+                      Remaining balance payable now to complete 100% of {formatINR(totalAmount)}
+                    </span>
+                  </div>
+                  <span className="font-display font-extrabold text-2xl text-[#FFD1E3]">
+                    {formatINR(activeBreakdown.amountPayableNow)}
+                  </span>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <button
+                    type="button"
+                    data-testid="checkout-plan-full"
+                    disabled={step !== "select"}
+                    onClick={() => setSelectedPlan("full")}
+                    className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
+                      selectedPlan === "full"
+                        ? "bg-[#FF9FC7]/18 border-[#FF9FC7] shadow-[0_0_24px_rgba(255,159,199,0.2)]"
+                        : "bg-white/[0.03] border-white/15 hover:border-white/30"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-[#FFFDFE]">
+                        Full Payment (100%)
+                      </span>
+                      <span className="font-mono font-bold text-sm text-[#FFD1E3]">
+                        {formatINR(fullBreakdown.amountPayableNow)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-mono text-[#E8CBD8]/80 mt-1.5">
+                      Settle complete trip amount • Remaining balance: ₹0
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="checkout-plan-advance"
+                    disabled={step !== "select"}
+                    onClick={() => setSelectedPlan("advance")}
+                    className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
+                      selectedPlan === "advance"
+                        ? "bg-[#16B8B0]/18 border-[#16B8B0] shadow-[0_0_24px_rgba(22,184,176,0.2)]"
+                        : "bg-white/[0.03] border-white/15 hover:border-white/30"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-[#FFFDFE]">
+                        Advance ({advancePercent}%)
+                      </span>
+                      <span className="font-mono font-bold text-sm text-[#7EEAE4]">
+                        {formatINR(advanceBreakdown.amountPayableNow)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-mono text-[#E8CBD8]/80 mt-1.5">
+                      Pay {advancePercent}% now • Remaining later:{" "}
+                      {formatINR(advanceBreakdown.remainingBalanceAfterPayment)}
+                    </p>
+                  </button>
+                </div>
+              )}
+            </section>
+
+            {/* Feedback Banner */}
+            {checkoutNotice && (
+              <div
+                role="alert"
+                data-testid="checkout-notice-banner"
+                className={`p-4 rounded-2xl border text-xs font-mono leading-relaxed ${
+                  checkoutNotice.type === "error"
+                    ? "bg-rose-500/20 border-rose-400/50 text-rose-100"
+                    : checkoutNotice.type === "pending"
+                      ? "bg-amber-500/20 border-amber-300/50 text-amber-100"
+                      : "bg-[#16B8B0]/15 border-[#16B8B0]/45 text-[#7EEAE4]"
+                }`}
+              >
+                {checkoutNotice.text}
+              </div>
+            )}
+
+            {/* Step 2: Select Payment Method OR Confirm Demo Checkout */}
+            {step === "select" ? (
+              <section
+                data-testid="payment-method-selector"
+                className="bento-card-glass p-6 sm:p-7 space-y-6"
+              >
+                <div>
+                  <span className="text-[10px] font-mono uppercase tracking-widest text-[#FF9FC7]">
+                    {gatewayMode === "razorpay_test"
+                      ? "STEP 2 • SELECT PAYMENT METHOD (RAZORPAY TEST GATEWAY)"
+                      : "STEP 2 • SELECT PAYMENT METHOD (DEMO CHECKOUT)"}
+                  </span>
+                  <h2 className="font-display font-bold text-2xl text-[#FFFDFE] mt-0.5">
+                    Choose How You Would Like to Pay
+                  </h2>
+                  <p className="text-xs text-[#E8CBD8]/80 mt-1">
+                    {gatewayMode === "razorpay_test"
+                      ? "Choose UPI, Credit/Debit Card, or Net Banking to launch server-verified Razorpay Test Checkout."
+                      : "Select UPI, Card, or Net Banking for clearly labelled Demo Checkout simulation. Never enter real sensitive credentials."}
+                  </p>
+                </div>
+
+                {/* GROUP 1: UPI */}
+                <div className="space-y-3">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2.5 py-0.5 rounded-md bg-[#16B8B0]/20 border border-[#16B8B0]/40 text-[10px] font-mono uppercase text-[#7EEAE4]">
+                      UPI
+                    </span>
+                    <span className="text-xs font-medium text-[#E8CBD8]">
+                      Instant UPI Apps, Custom Handle &amp; QR Preview
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {UPI_OPTIONS.map((opt) => {
+                      const active = selectedMethod === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`method-${opt.id}`}
+                          onClick={() => {
+                            setSelectedMethod(opt.id);
+                            setCheckoutNotice(null);
+                          }}
+                          className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex items-start gap-3 ${
+                            active
+                              ? `bg-gradient-to-br ${opt.accent} ring-1 ring-[#FF9FC7]/60 shadow-[0_10px_25px_rgba(22,184,176,0.16)]`
+                              : "bg-white/[0.03] border-white/12 hover:border-white/30"
+                          }`}
+                        >
+                          <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center font-mono font-bold text-[11px] text-[#FFFDFE] flex-shrink-0">
+                            {opt.badge}
+                          </div>
+                          <div className="min-w-0">
+                            <span className="font-semibold text-sm text-[#FFFDFE] block">
+                              {opt.label}
+                            </span>
+                            <span className="text-[11px] text-[#E8CBD8]/75 block mt-0.5 leading-snug">
+                              {opt.description}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Dynamic Other UPI Apps Picker */}
+                  {selectedMethod === "upi_other" && (
+                    <div
+                      data-testid="panel-upi-other"
+                      className="p-4 rounded-2xl bg-black/40 border border-purple-400/35 space-y-2.5 animate-in fade-in duration-200"
+                    >
+                      <span className="block text-[11px] font-mono uppercase text-[#FF9FC7]">
+                        Choose Another UPI App (No PIN Required)
+                      </span>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {OTHER_UPI_APPS.map((appName) => {
+                          const picked = selectedOtherUpiApp === appName;
+                          return (
+                            <button
+                              key={appName}
+                              type="button"
+                              onClick={() => setSelectedOtherUpiApp(appName)}
+                              className={`px-3 py-2.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                                picked
+                                  ? "bg-[#FF9FC7]/20 border-[#FF9FC7] text-[#FFFDFE]"
+                                  : "bg-white/[0.04] border-white/15 text-[#E8CBD8] hover:border-white/30"
+                              }`}
+                            >
+                              {appName}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Dynamic UPI ID Input */}
+                  {selectedMethod === "upi_id" && (
+                    <div
+                      data-testid="panel-upi-id"
+                      className="p-4 rounded-2xl bg-black/40 border border-[#FF9FC7]/35 space-y-2 animate-in fade-in duration-200"
+                    >
+                      <label
+                        htmlFor="demo-upi-input"
+                        className="block text-[11px] font-mono uppercase text-[#FF9FC7]"
+                      >
+                        Demo UPI Handle (Illustrative Only — No PIN Required)
+                      </label>
+                      <input
+                        id="demo-upi-input"
+                        type="text"
+                        value={demoUpiId}
+                        onChange={(e) => setDemoUpiId(e.target.value)}
+                        placeholder="traveller.demo@upi"
+                        className="w-full rounded-xl bg-white/[0.06] border border-white/20 focus:border-[#16B8B0] px-4 py-2.5 text-sm text-[#FFFDFE] font-mono outline-none"
+                      />
+                    </div>
+                  )}
+
+                  {/* Dynamic Demo QR Preview */}
+                  {selectedMethod === "upi_qr" && (
+                    <div
+                      data-testid="panel-upi-qr"
+                      className="p-5 rounded-2xl bg-black/45 border border-[#16B8B0]/40 flex flex-col sm:flex-row items-center gap-5 animate-in fade-in duration-200"
+                    >
+                      <div className="p-3 rounded-2xl bg-white text-[#140D17] flex-shrink-0 shadow-lg">
+                        {/* Clean Simulated Non-Scannable Placeholder QR Graphic */}
+                        <svg
+                          className="w-28 h-28"
+                          viewBox="0 0 100 100"
+                          aria-label="Simulated Demo QR Code"
+                        >
+                          <rect width="100" height="100" fill="#FFFFFF" />
+                          <rect x="6" y="6" width="26" height="26" fill="none" stroke="#321D3F" strokeWidth="6" />
+                          <rect x="14" y="14" width="10" height="10" fill="#16B8B0" />
+                          <rect x="68" y="6" width="26" height="26" fill="none" stroke="#321D3F" strokeWidth="6" />
+                          <rect x="76" y="14" width="10" height="10" fill="#F28CA8" />
+                          <rect x="6" y="68" width="26" height="26" fill="none" stroke="#321D3F" strokeWidth="6" />
+                          <rect x="14" y="76" width="10" height="10" fill="#321D3F" />
+                          <rect x="42" y="10" width="8" height="8" fill="#321D3F" />
+                          <rect x="52" y="20" width="8" height="14" fill="#321D3F" />
+                          <rect x="38" y="38" width="24" height="24" rx="4" fill="#321D3F" />
+                          <text x="50" y="53" textAnchor="middle" fill="#FFFFFF" fontSize="8" fontWeight="bold">
+                            DEMO
+                          </text>
+                          <rect x="10" y="44" width="14" height="8" fill="#321D3F" />
+                          <rect x="42" y="72" width="12" height="12" fill="#16B8B0" />
+                          <rect x="62" y="70" width="10" height="20" fill="#321D3F" />
+                          <rect x="78" y="76" width="14" height="14" fill="#F28CA8" />
+                          <rect x="70" y="44" width="20" height="10" fill="#321D3F" />
+                        </svg>
+                      </div>
+                      <div className="space-y-1.5 text-center sm:text-left">
+                        <span className="text-[10px] font-mono uppercase tracking-widest text-[#7EEAE4] block">
+                          SIMULATED QR PREVIEW (NON-SCANNABLE)
+                        </span>
+                        <h3 className="font-display font-bold text-base text-[#FFFDFE]">
+                          Tripora Demo UPI QR • {formatINR(activeBreakdown.amountPayableNow)}
+                        </h3>
+                        <p className="text-xs text-[#E8CBD8]/80 leading-relaxed">
+                          Click <strong>Continue to Payment</strong> below to simulate approving or declining this QR payment cleanly in Demo Mode.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* GROUP 2: CARDS */}
+                <div className="space-y-3 pt-2 border-t border-white/10">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2.5 py-0.5 rounded-md bg-[#FF9FC7]/20 border border-[#FF9FC7]/40 text-[10px] font-mono uppercase text-[#FFD1E3]">
+                      CARDS
+                    </span>
+                    <span className="text-xs font-medium text-[#E8CBD8]">
+                      Credit Card &amp; Debit Card (Safe Demo Presets — Never Enter Real Card/CVV)
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {(
+                      [
+                        {
+                          id: "card_credit" as const,
+                          label: "Credit Card",
+                          sub: "Visa / Mastercard simulated test cards",
+                        },
+                        {
+                          id: "card_debit" as const,
+                          label: "Debit Card",
+                          sub: "RuPay / Visa Debit simulated cards",
+                        },
+                      ] as const
+                    ).map((cardOpt) => {
+                      const active = selectedMethod === cardOpt.id;
+                      return (
+                        <button
+                          key={cardOpt.id}
+                          type="button"
+                          data-testid={`method-${cardOpt.id}`}
+                          onClick={() => {
+                            setSelectedMethod(cardOpt.id);
+                            setCheckoutNotice(null);
+                          }}
+                          className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex items-start gap-3 ${
+                            active
+                              ? "bg-gradient-to-br from-[#FF9FC7]/22 to-[#59416F]/30 border-[#FF9FC7] shadow-[0_10px_25px_rgba(255,159,199,0.18)]"
+                              : "bg-white/[0.03] border-white/12 hover:border-white/30"
+                          }`}
+                        >
+                          <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center flex-shrink-0 text-[#FFD1E3]">
+                            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
+                            </svg>
+                          </div>
+                          <div>
+                            <span className="font-semibold text-sm text-[#FFFDFE] block">
+                              {cardOpt.label}
+                            </span>
+                            <span className="text-[11px] text-[#E8CBD8]/75 block mt-0.5">
+                              {cardOpt.sub}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {(selectedMethod === "card_credit" || selectedMethod === "card_debit") && (
+                    <div
+                      data-testid="panel-demo-card"
+                      className="p-4 rounded-2xl bg-black/40 border border-[#FF9FC7]/35 space-y-3 animate-in fade-in duration-200"
+                    >
+                      <span className="text-[10px] font-mono uppercase tracking-wider text-[#FF9FC7] block">
+                        Select a Simulated Demo Card (No Real PAN / CVV / OTP Collected)
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {DEMO_CARDS[selectedMethod].map((preset) => {
+                          const current =
+                            selectedMethod === "card_credit"
+                              ? selectedCreditPreset
+                              : selectedDebitPreset;
+                          const isPicked = current === preset.id;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() =>
+                                selectedMethod === "card_credit"
+                                  ? setSelectedCreditPreset(preset.id)
+                                  : setSelectedDebitPreset(preset.id)
+                              }
+                              className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                                isPicked
+                                  ? "bg-[#FF9FC7]/20 border-[#FF9FC7] text-[#FFFDFE]"
+                                  : "bg-white/[0.04] border-white/15 text-[#E8CBD8]"
+                              }`}
+                            >
+                              <span className="font-semibold text-xs block">{preset.label}</span>
+                              <span className="font-mono text-[11px] text-[#FFD1E3] block mt-0.5">
+                                {preset.mask} • Exp {preset.exp}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* GROUP 3: NET BANKING */}
+                <div className="space-y-3 pt-2 border-t border-white/10">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2.5 py-0.5 rounded-md bg-purple-500/25 border border-purple-300/40 text-[10px] font-mono uppercase text-purple-200">
+                      NET BANKING
+                    </span>
+                    <span className="text-xs font-medium text-[#E8CBD8]">
+                      Bank Selection Interface (Simulated — No Bank Credentials Collected)
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="method-net_banking"
+                    onClick={() => {
+                      setSelectedMethod("net_banking");
+                      setCheckoutNotice(null);
+                    }}
+                    className={`w-full p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                      selectedMethod === "net_banking"
+                        ? "bg-gradient-to-br from-[#59416F]/45 to-[#16B8B0]/25 border-[#16B8B0] shadow-[0_10px_25px_rgba(22,184,176,0.18)]"
+                        : "bg-white/[0.03] border-white/12 hover:border-white/30"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center text-[#7EEAE4] flex-shrink-0">
+                        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M3 21h18M3 10h18M5 6l7-3 7 3M4 10v11m4-11v11m4-11v11m4-11v11m4-11v11" />
+                        </svg>
+                      </div>
+                      <div>
+                        <span className="font-semibold text-sm text-[#FFFDFE] block">
+                          Net Banking — Indian Banks
+                        </span>
+                        <span className="text-[11px] text-[#E8CBD8]/75 block">
+                          Choose your bank to preview simulated bank confirmation
+                        </span>
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-mono text-[#7EEAE4]">
+                      {selectedMethod === "net_banking" ? "SELECTED" : "SELECT"}
+                    </span>
+                  </button>
+
+                  {selectedMethod === "net_banking" && (
+                    <div
+                      data-testid="panel-net-banking"
+                      className="p-4 rounded-2xl bg-black/40 border border-[#16B8B0]/35 space-y-4 animate-in fade-in duration-200"
+                    >
+                      <div className="space-y-2">
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-[#7EEAE4] block">
+                          Popular Bank Options
+                        </span>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {DEMO_BANKS.map((bank) => {
+                            const picked = selectedBank === bank.id;
+                            return (
+                              <button
+                                key={bank.id}
+                                type="button"
+                                onClick={() => setSelectedBank(bank.id)}
+                                className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                                  picked
+                                    ? "bg-[#16B8B0]/20 border-[#16B8B0] text-[#FFFDFE]"
+                                    : "bg-white/[0.04] border-white/15 text-[#E8CBD8] hover:border-white/30"
+                                }`}
+                              >
+                                <div>
+                                  <span className="font-semibold text-xs block">{bank.id}</span>
+                                  <span className="text-[10px] font-mono text-[#E8CBD8]/70">
+                                    {bank.tag}
+                                  </span>
+                                </div>
+                                <span className="px-2 py-0.5 rounded bg-white/10 font-mono text-[10px] text-[#FFD1E3]">
+                                  {bank.short}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5 pt-2 border-t border-white/10">
+                        <label
+                          htmlFor="net-banking-select"
+                          className="text-[10px] font-mono uppercase tracking-wider text-[#FF9FC7] block"
+                        >
+                          Select Bank
+                        </label>
+                        <select
+                          id="net-banking-select"
+                          data-testid="net-banking-select"
+                          value={selectedBank}
+                          onChange={(e) => setSelectedBank(e.target.value)}
+                          className="w-full rounded-xl bg-[#140D17] border border-white/20 focus:border-[#16B8B0] px-4 py-2.5 text-sm text-[#FFFDFE] outline-none"
+                        >
+                          {ALL_NET_BANKS.map((bankName) => (
+                            <option key={bankName} value={bankName} className="bg-[#140D17] text-[#FFFDFE]">
+                              {bankName}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Action Strip */}
+                <div className="pt-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+                  <Link
+                    href={`/bookings/${encodeURIComponent(booking.id)}${tokenQuery}`}
+                    className="px-5 py-3 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-xs font-mono uppercase text-[#E8CBD8]"
+                  >
+                    ← Back to Booking
+                  </Link>
+
+                  <button
+                    type="button"
+                    data-testid="continue-to-payment-btn"
+                    onClick={handleContinueToPayment}
+                    className="btn-tripora-cta !py-3.5 !px-7 !text-xs cursor-pointer"
+                  >
+                    Continue to Payment ({formatINR(activeBreakdown.amountPayableNow)}) →
+                  </button>
+                </div>
+              </section>
+            ) : step === "processing" ? (
+              <section
+                data-testid="checkout-processing-state"
+                className="bento-card-glass p-8 sm:p-10 border-[#FF9FC7]/45 text-center space-y-4 animate-in fade-in duration-200"
+              >
+                <div className="w-12 h-12 mx-auto rounded-full border-2 border-[#FF9FC7]/40 border-t-[#16B8B0] animate-spin" />
+                <span className="text-[10px] font-mono uppercase tracking-widest text-[#7EEAE4] block">
+                  PROCESSING PAYMENT
+                </span>
+                <h2 className="font-display font-bold text-2xl text-[#FFFDFE]">
+                  {processingLabel}
+                </h2>
+                <p className="text-xs text-[#E8CBD8]/80 max-w-md mx-auto">
+                  Using trusted server-calculated payable amount ({formatINR(activeBreakdown.amountPayableNow)}) for{" "}
+                  <strong className="text-[#FFD1E3]">
+                    {formatPaymentMethodLabel(selectedMethod)}
+                  </strong>
+                  .
+                </p>
+              </section>
+            ) : (
+              /* STEP 3: Clearly Labelled Demo Checkout Screen (No real bank/card imitation) */
+              <section
+                data-testid="demo-checkout-confirmation"
+                className="bento-card-glass p-6 sm:p-8 border-[#16B8B0]/50 space-y-6 animate-in fade-in duration-200"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-white/10">
+                  <div>
+                    <span className="px-3 py-1 rounded-full bg-[#16B8B0]/20 border border-[#16B8B0]/50 text-[10px] font-mono uppercase tracking-widest text-[#7EEAE4] inline-block mb-2">
+                      DEMO CHECKOUT SIMULATION • NO FUNDS MOVED
+                    </span>
+                    <h2 className="font-display font-bold text-2xl text-[#FFFDFE]">
+                      Complete Demo Payment Simulation
+                    </h2>
+                    <p className="text-xs text-[#E8CBD8]/85 mt-1">
+                      Selected method:{" "}
+                      <strong className="text-[#FFD1E3]">
+                        {formatPaymentMethodLabel(selectedMethod)}
+                      </strong>{" "}
+                      ({getMethodDetail()})
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-[10px] font-mono uppercase text-[#E8CBD8]/70 block">
+                      Payable Now (Demo)
+                    </span>
+                    <span className="font-display font-extrabold text-3xl text-[#FFD1E3]">
+                      {formatINR(activeBreakdown.amountPayableNow)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-black/40 border border-white/10 text-xs text-[#E8CBD8]/90 leading-relaxed space-y-1.5">
+                  <p>
+                    • <strong>Safe Student Demonstration Mode:</strong> This simulated checkout does not connect to any real bank, UPI PSP, or live card network, and no money is debited.
+                  </p>
+                  <p>
+                    • Choose an outcome below to test how Tripora records <strong>Paid / Partially Paid</strong>, <strong>Pending</strong>, or <strong>Failed</strong> reservation states:
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <button
+                    type="button"
+                    data-testid="demo-simulate-success-btn"
+                    disabled={processingOutcome !== null}
+                    onClick={() => void handleSimulateOutcome("success")}
+                    className="p-4 rounded-2xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-left transition-all cursor-pointer disabled:opacity-60"
+                  >
+                    <span className="font-display font-bold text-sm text-emerald-200 block">
+                      {processingOutcome === "success"
+                        ? "Processing..."
+                        : "✓ Simulate Success"}
+                    </span>
+                    <span className="text-[11px] text-emerald-100/80 block mt-1">
+                      Marks payment &amp; opens Demo Receipt
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="demo-simulate-pending-btn"
+                    disabled={processingOutcome !== null}
+                    onClick={() => void handleSimulateOutcome("pending")}
+                    className="p-4 rounded-2xl bg-amber-500/18 hover:bg-amber-500/28 border border-amber-300/45 text-left transition-all cursor-pointer disabled:opacity-60"
+                  >
+                    <span className="font-display font-bold text-sm text-amber-200 block">
+                      {processingOutcome === "pending"
+                        ? "Recording..."
+                        : "⏳ Simulate Pending"}
+                    </span>
+                    <span className="text-[11px] text-amber-100/80 block mt-1">
+                      Records awaiting-approval state
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="demo-simulate-failed-btn"
+                    disabled={processingOutcome !== null}
+                    onClick={() => void handleSimulateOutcome("failed")}
+                    className="p-4 rounded-2xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/50 text-left transition-all cursor-pointer disabled:opacity-60"
+                  >
+                    <span className="font-display font-bold text-sm text-rose-200 block">
+                      {processingOutcome === "failed"
+                        ? "Recording..."
+                        : "✕ Simulate Failed"}
+                    </span>
+                    <span className="text-[11px] text-rose-100/80 block mt-1">
+                      Records failure &amp; allows clean retry
+                    </span>
+                  </button>
+                </div>
+
+                <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStep("select");
+                      setCheckoutNotice(null);
+                    }}
+                    className="px-4 py-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-xs font-mono uppercase text-[#E8CBD8] cursor-pointer"
+                  >
+                    ← Change Payment Method
+                  </button>
+                  <Link
+                    href={`/bookings/${encodeURIComponent(booking.id)}${tokenQuery}`}
+                    className="text-xs font-mono text-[#7EEAE4] hover:underline"
+                  >
+                    View Booking Summary →
+                  </Link>
+                </div>
+              </section>
+            )}
+          </div>
+
+          {/* RIGHT 5 COLS: Sticky Booking & Amount Summary */}
+          <aside className="lg:col-span-5 bento-card-glass p-6 sm:p-7 space-y-5 lg:sticky lg:top-8">
+            <div className="flex items-center gap-4 pb-4 border-b border-white/10">
+              <div className="relative w-20 h-20 rounded-2xl overflow-hidden border border-white/15 flex-shrink-0">
+                <Image
+                  src={booking.destination_image}
+                  alt={booking.destination_name}
+                  fill
+                  sizes="88px"
+                  className="object-cover"
+                />
+              </div>
+              <div className="min-w-0">
+                <span className="text-[10px] font-mono uppercase tracking-widest text-[#FF9FC7] block">
+                  {booking.booking_reference}
+                </span>
+                <h2 className="font-display font-bold text-lg text-[#FFFDFE] truncate">
+                  {booking.trip_title}
+                </h2>
+                <p className="text-xs font-mono text-[#E8CBD8]/80 mt-0.5">
+                  {booking.destination_name} • {booking.traveller_count}{" "}
+                  {booking.traveller_count === 1 ? "Guest" : "Guests"}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2 text-xs">
+              <div className="flex justify-between gap-2">
+                <span className="text-[#E8CBD8]/75">Travel Dates</span>
+                <span className="font-mono text-[#FFFDFE]">
+                  {booking.departure_date}
+                  {booking.return_date ? ` → ${booking.return_date}` : ""}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#E8CBD8]/75">Primary Traveller</span>
+                <span className="text-[#FFFDFE] font-medium">
+                  {booking.primary_contact.fullName}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#E8CBD8]/75">Selected Plan</span>
+                <span className="font-mono text-[#7EEAE4]">
+                  {formatPaymentPlanLabel(
+                    partiallyPaid ? "remaining_balance" : selectedPlan,
+                    advancePercent
+                  )}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#E8CBD8]/75">Selected Method</span>
+                <span className="font-mono text-[#FFD1E3]">
+                  {formatPaymentMethodLabel(selectedMethod)}{" "}
+                  {gatewayMode === "razorpay_test" ? "(Razorpay Test)" : "(Demo)"}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#E8CBD8]/75">Booking Status</span>
+                <span className="font-mono text-[#E8CBD8]">
+                  {formatBookingStatusLabel(booking.booking_status)}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#E8CBD8]/75">Payment Status</span>
+                <span className="font-mono text-[#FFD1E3]">
+                  {formatPaymentStatusLabel(booking.payment_status)}
+                </span>
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-white/10 space-y-2 text-xs">
+              <div className="flex justify-between gap-2 font-mono">
+                <span className="text-[#E8CBD8]/80">Total Package Amount</span>
+                <span className="text-[#FFFDFE] font-semibold">
+                  {formatINR(totalAmount)}
+                </span>
+              </div>
+              {amountPaid > 0 && (
+                <div className="flex justify-between gap-2 font-mono">
+                  <span className="text-emerald-300">Already Paid</span>
+                  <span className="text-emerald-200 font-semibold">
+                    {formatINR(amountPaid)}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between gap-2 font-mono">
+                <span className="text-[#E8CBD8]/80">
+                  {partiallyPaid ? "Remaining After This Payment" : "Remaining Balance Later"}
+                </span>
+                <span className="text-[#FFD1E3]">
+                  {formatINR(activeBreakdown.remainingBalanceAfterPayment)}
+                </span>
+              </div>
+              <div className="pt-3 mt-1 border-t border-white/15 flex items-baseline justify-between gap-3">
+                <span className="text-[11px] font-mono uppercase tracking-wider text-[#E8CBD8]">
+                  Amount Payable Now
+                </span>
+                <span
+                  data-testid="checkout-summary-payable"
+                  className="font-display font-extrabold text-3xl text-[#FFD1E3]"
+                >
+                  {formatINR(activeBreakdown.amountPayableNow)}
+                </span>
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function BookingCheckoutPage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const { id } = use(params);
+  return (
+    <main className="relative min-h-screen w-full bg-[#09080B] text-[#FFFDFE] overflow-x-clip selection:bg-[#FF9FC7] selection:text-[#351D32]">
+      <div className="fixed top-0 right-1/4 w-[600px] h-[550px] bg-[radial-gradient(circle,rgba(255,159,199,0.08)_0%,transparent_70%)] rounded-full pointer-events-none" />
+      <div className="fixed bottom-0 left-10 w-[550px] h-[550px] bg-[radial-gradient(circle,rgba(22,184,176,0.08)_0%,transparent_70%)] rounded-full pointer-events-none" />
+
+      <BookingHeader subtitle="SECURE TRIP PAYMENT CHECKOUT" activeNav="bookings" />
+
+      <Suspense
+        fallback={
+          <div className="max-w-6xl mx-auto px-6 py-16 text-center text-xs font-mono text-[#E8CBD8]">
+            Loading payment selection...
+          </div>
+        }
+      >
+        <CheckoutContent bookingId={id} />
+      </Suspense>
+    </main>
+  );
+}

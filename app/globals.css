@@ -35,13 +35,14 @@ body {
   font-family: var(--font-display), sans-serif;
 }
 
-/* Subtle Cinematic Film Grain Overlay */
+/* Subtle Cinematic Film Grain Overlay (composited on own GPU layer) */
 .film-grain {
   position: absolute;
   inset: 0;
   pointer-events: none;
   z-index: 5;
   opacity: 0.02;
+  transform: translateZ(0);
   background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
 }
 
@@ -119,8 +120,8 @@ body {
   padding: 0.35rem 0.95rem;
   border-radius: 9999px;
   background: rgba(255, 159, 199, 0.16);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 159, 199, 0.55);
   box-shadow: 
     0 2px 18px rgba(0, 0, 0, 0.35),
@@ -153,7 +154,7 @@ body {
     0 8px 35px rgba(255, 111, 174, 0.35),
     0 0 20px rgba(255, 209, 227, 0.30),
     inset 0 1px 2px rgba(255, 255, 255, 0.9);
-  transition: all 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.35s cubic-bezier(0.16, 1, 0.3, 1);
   position: relative;
   overflow: hidden;
 }
@@ -198,7 +199,7 @@ body {
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: #FFFDFE;
-  transition: all 0.25s ease;
+  transition: color 0.25s ease;
   position: relative;
   padding: 0.4rem 0;
 }
@@ -224,16 +225,16 @@ body {
 
 /* Lighter & More Transparent Glass Discovery Card */
 .destination-preview-card {
-  background: rgba(45, 22, 38, 0.35);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
+  background: rgba(45, 22, 38, 0.42);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border: 1px solid rgba(255, 209, 227, 0.38);
   border-radius: 20px;
   box-shadow: 
     0 16px 40px rgba(0, 0, 0, 0.45),
     0 0 25px rgba(255, 159, 199, 0.12),
     inset 0 1px 0 rgba(255, 255, 255, 0.25);
-  transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.35s ease, background-color 0.35s ease;
 }
 
 .destination-preview-card:hover {
@@ -337,13 +338,14 @@ body {
   position: relative;
   overflow: hidden;
   border-radius: 28px;
-  transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+  contain: layout style;
+  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.35s ease, box-shadow 0.35s ease;
 }
 
 .bento-card-glass {
-  background: rgba(20, 12, 18, 0.60);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
+  background: rgba(20, 12, 18, 0.68);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   color: #FFFDFE;
   border: 1px solid rgba(255, 209, 227, 0.20);
   border-radius: 28px;
@@ -351,7 +353,7 @@ body {
     0 16px 40px rgba(0, 0, 0, 0.55),
     0 0 30px rgba(255, 159, 199, 0.08),
     inset 0 1px 0 rgba(255, 255, 255, 0.15);
-  transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.35s ease, box-shadow 0.35s ease;
 }
 
 .bento-card-glass:hover {
@@ -366,11 +368,11 @@ body {
 .bento-card-glass-glow {
   background: linear-gradient(
     145deg,
-    rgba(34, 17, 30, 0.68) 0%,
-    rgba(20, 12, 18, 0.60) 100%
+    rgba(34, 17, 30, 0.72) 0%,
+    rgba(20, 12, 18, 0.66) 100%
   );
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   color: #FFFDFE;
   border: 1px solid rgba(255, 209, 227, 0.24);
   border-radius: 28px;
@@ -378,7 +380,7 @@ body {
     0 16px 40px rgba(0, 0, 0, 0.55),
     0 0 30px rgba(255, 159, 199, 0.12),
     inset 0 1px 0 rgba(255, 255, 255, 0.20);
-  transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.35s ease, box-shadow 0.35s ease;
 }
 
 .bento-card-glass-glow:hover {
@@ -404,5 +406,71 @@ body {
 }
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 159, 199, 0.6);
+}
+
+@keyframes triporaSlowZoom {
+  0% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes triporaCardFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-login-bg-zoom {
+  animation: triporaSlowZoom 28s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-login-card-enter {
+  animation: triporaCardFadeIn 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #FF9FC7;
+  outline-offset: 2px;
+}
+
+/* Accessibility: Respect reduced-motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  .animate-marquee-left,
+  .animate-marquee-right,
+  .animate-login-bg-zoom,
+  .animate-pulse {
+    animation: none !important;
+  }
+
+  .animate-editorial-reveal,
+  .animate-login-card-enter {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .btn-tripora-cta,
+  .destination-preview-card,
+  .bento-card,
+  .bento-card-glass,
+  .bento-card-glass-glow {
+    transition: none !important;
+  }
 }
 

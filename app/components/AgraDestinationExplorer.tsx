@@ -2,6 +2,10 @@
 
 import React, { useState, useRef, useEffect, useCallback } from "react";
 import Image from "next/image";
+import Link from "next/link";
+import { AGRA_MUST_SEE_IDS, INITIAL_DESTINATIONS } from "@/lib/destinations";
+import type { DestinationRecord } from "@/lib/types";
+import { useVisitorData } from "@/lib/useVisitorData";
 
 interface MustSeeDestination {
   id: string;
@@ -17,89 +21,115 @@ interface MustSeeDestination {
   distance: string;
 }
 
-const MUST_SEE_DESTINATIONS: MustSeeDestination[] = [
-  {
-    id: "agra-fort",
-    name: "Agra Fort",
-    category: "UNESCO World Heritage Site",
-    location: "Rajakbazar, Agra",
-    image: "/destinations/agra-fort.jpg",
-    tag: "Red Sandstone Citadel",
-    distance: "2.5 km from Taj Mahal",
-    summary:
-      "A colossal 16th-century fortress of red sandstone commanding the Yamuna River. Once the imperial seat of the Mughal emperors before the capital shifted to Delhi.",
-    timing: "06:00 AM – 06:00 PM",
-    entryFee: "₹650 (Foreign) / ₹50 (Indian)",
-    bestAngle: "Amar Singh Gate & Musamman Burj balcony overlooking Taj Mahal",
-  },
-  {
-    id: "itmad-ud-daulah",
-    name: "Itmad-ud-Daulah",
-    category: "Baby Taj",
-    location: "Moti Bagh",
-    image: "/destinations/itmad-ud-daulah.jpg",
-    tag: "Jewel Box Inlay",
-    distance: "4.1 km from Taj Mahal",
-    summary:
-      "Often hailed as the exquisite architectural draft for the Taj Mahal. Built by Queen Nur Jahan, featuring pure Rajasthan white marble adorned with delicate pietra dura inlays.",
-    timing: "06:00 AM – 06:00 PM",
-    entryFee: "₹310 (Foreign) / ₹30 (Indian)",
-    bestAngle: "Central river garden reflection walkway under golden hour light",
-  },
-  {
-    id: "mehtab-bagh",
-    name: "Mehtab Bagh",
-    category: "Taj Mahal Viewpoint",
-    location: "Yamuna River",
-    image: "/destinations/mehtab-bagh.jpg",
-    tag: "Moonlight River Vista",
-    distance: "1.8 km from Taj Mahal",
-    summary:
-      "The fabled Charbagh botanical sanctuary positioned directly opposite the Taj Mahal across the calm Yamuna River. The premier viewpoint for watching sunset colors transform the ivory marble.",
-    timing: "06:00 AM – 06:30 PM",
-    entryFee: "₹300 (Foreign) / ₹25 (Indian)",
-    bestAngle: "Riverside sandstone terrace at twilight as the monument glows",
-  },
-  {
-    id: "fatehpur-sikri",
-    name: "Fatehpur Sikri",
-    category: "Historic City",
-    location: "Fatehpur Sikri",
-    image: "/destinations/fatehpur-sikri.jpg",
-    tag: "Imperial Mughal Capital",
-    distance: "36 km from Agra",
-    summary:
-      "An exceptionally preserved 16th-century Mughal red sandstone imperial capital founded by Emperor Akbar. Home to the towering Buland Darwaza ('Gate of Magnificence') and serene white marble courtyards.",
-    timing: "06:00 AM – 06:00 PM",
-    entryFee: "₹610 (Foreign) / ₹50 (Indian)",
-    bestAngle: "Buland Darwaza flight of stairs and Diwan-i-Khas central column",
-  },
-  {
-    id: "sadar-bazaar",
-    name: "Sadar Bazaar",
-    category: "Local Market",
-    location: "Agra",
-    image: "/destinations/sadar-bazaar.jpg",
-    tag: "Artisan Crafts & Spices",
-    distance: "3.2 km from Taj Mahal",
-    summary:
-      "The pulsating cultural heart of Agra. Lined with artisan leather workshops, authentic Agra Petha sweet confectioners, hand-carved marble inlay ateliers, and glowing brass lantern bazaars.",
-    timing: "11:30 AM – 09:30 PM (Closed Tuesdays)",
-    entryFee: "Free Public Access",
-    bestAngle: "Central lantern-lit street corridor during dusk twilight",
-  },
-];
+function toMustSeeDestination(dest: DestinationRecord): MustSeeDestination {
+  return {
+    id: dest.id,
+    name: dest.name,
+    category: dest.category || "Heritage Destination",
+    location: dest.location || dest.region,
+    image: dest.image_url,
+    tag: dest.tag || dest.season,
+    distance: dest.distance || "Agra Region",
+    summary: dest.description,
+    timing: dest.timing || "06:00 AM – 06:00 PM",
+    entryFee: dest.entryFee || "Standard Monument Entry",
+    bestAngle: dest.bestAngle || `Golden hour viewpoint at ${dest.name}`,
+  };
+}
+
+const MUST_SEE_DESTINATIONS: MustSeeDestination[] = INITIAL_DESTINATIONS.filter((d) =>
+  (AGRA_MUST_SEE_IDS as readonly string[]).includes(d.id)
+).map(toMustSeeDestination);
 
 const TOTAL_TAJ_FRAMES = 120;
 
 export default function AgraDestinationExplorer() {
-  const [isLiked, setIsLiked] = useState<boolean>(false);
+  const [mustSeeDestinations, setMustSeeDestinations] =
+    useState<MustSeeDestination[]>(MUST_SEE_DESTINATIONS);
   const [selectedDestination, setSelectedDestination] = useState<MustSeeDestination | null>(null);
+  const [planningAgraTrip, setPlanningAgraTrip] = useState(false);
+  const [agraTripStatus, setAgraTripStatus] = useState<string | null>(null);
+
+  const { isFavorite, toggleFavorite, createTrip } = useVisitorData();
+  const isLiked = isFavorite("taj-mahal");
+
+  // Hydrate Agra destinations from backend API
+  useEffect(() => {
+    let active = true;
+    const loadAgraDestinations = async () => {
+      try {
+        const res = await fetch("/api/destinations?q=agra");
+        if (!res.ok) return;
+        const json = await res.json();
+        if (!active || !Array.isArray(json.destinations)) return;
+        const agraMustSee = (json.destinations as DestinationRecord[])
+          .filter((d) => (AGRA_MUST_SEE_IDS as readonly string[]).includes(d.id))
+          .map(toMustSeeDestination);
+        if (agraMustSee.length > 0) {
+          setMustSeeDestinations(agraMustSee);
+        }
+      } catch {
+        // Keep initial seed list
+      }
+    };
+    void loadAgraDestinations();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleOpenSpotlight = useCallback(async (dest: MustSeeDestination) => {
+    setSelectedDestination(dest);
+    setAgraTripStatus(null);
+    try {
+      const res = await fetch(`/api/destinations/${encodeURIComponent(dest.id)}`);
+      if (res.ok) {
+        const json = await res.json();
+        if (json.destination) {
+          setSelectedDestination(toMustSeeDestination(json.destination as DestinationRecord));
+        }
+      }
+    } catch {
+      // Keep local card details
+    }
+  }, []);
+
+  const handlePlanAgraTrip = useCallback(
+    async (dest: MustSeeDestination) => {
+      setPlanningAgraTrip(true);
+      setAgraTripStatus(null);
+      const res = await createTrip(dest.id, `${dest.tag} & ${dest.category}`);
+      setPlanningAgraTrip(false);
+      if (res.error) {
+        setAgraTripStatus(res.error);
+      } else {
+        setAgraTripStatus(
+          res.saveStatus?.storage === "supabase"
+            ? "Itinerary saved to My Trips (Cloud)."
+            : "Itinerary saved to My Trips (Local)."
+        );
+      }
+    },
+    [createTrip]
+  );
+
+  // Close Spotlight Modal on Escape key
+  useEffect(() => {
+    if (!selectedDestination) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectedDestination(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedDestination]);
 
   // Canvas & Frame Engine Refs
   const outerContainerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const framesRef = useRef<(HTMLImageElement | null)[]>(new Array(TOTAL_TAJ_FRAMES).fill(null));
+  const framesRef = useRef<(ImageBitmap | null)[]>(new Array(TOTAL_TAJ_FRAMES).fill(null));
+  const blobsRef = useRef<(Blob | null)[]>(new Array(TOTAL_TAJ_FRAMES).fill(null));
   const loadingSetRef = useRef<Set<number>>(new Set());
   const currentFrameRef = useRef<number>(0);
   const currentSpeedRef = useRef<number>(0.12);
@@ -108,8 +138,18 @@ export default function AgraDestinationExplorer() {
   const lastScrollTimeRef = useRef<number>(0);
   const rafIdRef = useRef<number | null>(null);
   const lastDrawnIndexRef = useRef<number>(-1);
-  const isVisibleRef = useRef<boolean>(true);
+  const lastPrioritizedRef = useRef<number>(-1);
+  const isVisibleRef = useRef<boolean>(false);
+  const hasPreloadedRef = useRef<boolean>(false);
   const dimsRef = useRef<{ w: number; h: number; dpr: number }>({ w: 0, h: 0, dpr: 1 });
+  const tajRectRef = useRef<{ imgW: number; imgH: number; x: number; y: number; drawW: number; drawH: number }>({
+    imgW: 0,
+    imgH: 0,
+    x: 0,
+    y: 0,
+    drawW: 0,
+    drawH: 0,
+  });
 
   // Helper: Build frame url for Taj Mahal WebP frames
   const getFrameUrl = useCallback((index: number) => {
@@ -121,7 +161,8 @@ export default function AgraDestinationExplorer() {
   const updateDimensions = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const isMobile = window.innerWidth < 768;
+    const dpr = Math.min(window.devicePixelRatio || 1, isMobile ? 1.25 : 1.5);
     const w = canvas.clientWidth;
     const h = canvas.clientHeight;
     if (w === 0 || h === 0) return;
@@ -134,48 +175,52 @@ export default function AgraDestinationExplorer() {
       canvas.height = targetH;
     }
 
+    const ctx = canvas.getContext("2d", { alpha: true });
+    if (ctx) {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "medium";
+    }
+
     dimsRef.current = { w, h, dpr };
+    tajRectRef.current.imgW = 0; // Invalidate cached framing geometry
   }, []);
 
-    // Draw Taj Mahal frame with high DPI and reference-accurate framing:
-    // Fits dome with sky above, all minarets within card bounds, and pool leading to bottom
-    const drawTajFrame = useCallback((img: HTMLImageElement) => {
+    // Draw Taj Mahal frame with cached geometry and transform (no save/scale/restore per frame)
+    const drawTajFrame = useCallback((bmp: ImageBitmap) => {
       const canvas = canvasRef.current;
       if (!canvas) return;
       const ctx = canvas.getContext("2d", { alpha: true });
       if (!ctx) return;
 
-      const { w, h, dpr } = dimsRef.current;
+      if (dimsRef.current.w === 0 || dimsRef.current.h === 0) {
+        updateDimensions();
+      }
+      const { w, h } = dimsRef.current;
       if (w === 0 || h === 0) return;
-
-      ctx.save();
-      ctx.scale(dpr, dpr);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = "high";
 
       ctx.clearRect(0, 0, w, h);
 
-      const imgW = img.naturalWidth || img.width;
-      const imgH = img.naturalHeight || img.height;
+      const imgW = bmp.width;
+      const imgH = bmp.height;
+      if (imgW <= 0 || imgH <= 0) return;
 
-      if (imgW > 0 && imgH > 0) {
-        // Monument occupies ~81% of frame width (minaret to minaret = ~1560px).
-        // By scaling drawW to w * 1.16, the entire monument spans ~94% of card width,
-        // fitting minarets cleanly with generous margins and no vertical hard edges.
+      const cached = tajRectRef.current;
+      if (cached.imgW !== imgW || cached.imgH !== imgH) {
+        // Monument occupies ~81% of frame width; scale to w * 1.16 so minarets fit cleanly
         const scale = (w * 1.16) / imgW;
         const drawW = imgW * scale;
         const drawH = imgH * scale;
-
-        // Center horizontally
-        const x = (w - drawW) / 2;
-        // Align bottom pool with bottom edge of card
-        const y = h - drawH;
-
-        ctx.drawImage(img, x, y, drawW, drawH);
+        cached.imgW = imgW;
+        cached.imgH = imgH;
+        cached.drawW = drawW;
+        cached.drawH = drawH;
+        cached.x = (w - drawW) / 2;
+        cached.y = h - drawH;
       }
 
-      ctx.restore();
-    }, []);
+      ctx.drawImage(bmp, cached.x, cached.y, cached.drawW, cached.drawH);
+    }, [updateDimensions]);
 
     // Render target frame or nearest loaded fallback (no black screens)
     const renderFrameIndex = useCallback(
@@ -183,7 +228,7 @@ export default function AgraDestinationExplorer() {
         const clamped = Math.max(0, Math.min(TOTAL_TAJ_FRAMES - 1, Math.round(index)));
         const direct = framesRef.current[clamped];
 
-        if (direct && direct.complete && direct.naturalWidth > 0) {
+        if (direct) {
           drawTajFrame(direct);
           lastDrawnIndexRef.current = clamped;
           return;
@@ -193,18 +238,18 @@ export default function AgraDestinationExplorer() {
         for (let offset = 1; offset < TOTAL_TAJ_FRAMES; offset++) {
           const lower = clamped - offset;
           if (lower >= 0) {
-            const lImg = framesRef.current[lower];
-            if (lImg && lImg.complete && lImg.naturalWidth > 0) {
-              drawTajFrame(lImg);
+            const lBmp = framesRef.current[lower];
+            if (lBmp) {
+              drawTajFrame(lBmp);
               lastDrawnIndexRef.current = lower;
               return;
             }
           }
           const upper = clamped + offset;
           if (upper < TOTAL_TAJ_FRAMES) {
-            const uImg = framesRef.current[upper];
-            if (uImg && uImg.complete && uImg.naturalWidth > 0) {
-              drawTajFrame(uImg);
+            const uBmp = framesRef.current[upper];
+            if (uBmp) {
+              drawTajFrame(uBmp);
               lastDrawnIndexRef.current = upper;
               return;
             }
@@ -214,79 +259,152 @@ export default function AgraDestinationExplorer() {
       [drawTajFrame]
     );
 
-    // Progressive frame loader with off-thread asynchronous decode
-    const loadSingleFrame = useCallback(
-      (idx: number, onLoaded?: () => void) => {
-        if (idx < 0 || idx >= TOTAL_TAJ_FRAMES) return;
-        if (framesRef.current[idx] || loadingSetRef.current.has(idx)) return;
+    // Concurrency-limited off-thread ImageBitmap decode queue
+    const loadQueueRef = useRef<{ index: number; priority: boolean; onLoaded?: () => void }[]>([]);
+    const queuedSetRef = useRef<Set<number>>(new Set());
+    const activeLoadsRef = useRef<number>(0);
+    const isUnmountedRef = useRef<boolean>(false);
 
-        loadingSetRef.current.add(idx);
-        const img = new window.Image();
-        img.src = getFrameUrl(idx);
+    const pumpTajQueue = useCallback(() => {
+      const pump = () => {
+        if (isUnmountedRef.current) return;
+        const MAX_CONCURRENT = 4;
+        const isMobileViewport = typeof window !== "undefined" && window.innerWidth < 768;
 
-        const handleReady = () => {
-          framesRef.current[idx] = img;
-          loadingSetRef.current.delete(idx);
-          if (onLoaded) onLoaded();
-
-          const currentTarget = Math.round(currentFrameRef.current);
-          if (currentTarget === idx && lastDrawnIndexRef.current !== idx) {
-            renderFrameIndex(idx);
+        while (activeLoadsRef.current < MAX_CONCURRENT && loadQueueRef.current.length > 0) {
+          const job = loadQueueRef.current.shift();
+          if (!job) break;
+          queuedSetRef.current.delete(job.index);
+          if (framesRef.current[job.index] || loadingSetRef.current.has(job.index)) {
+            continue;
           }
-        };
 
-        let resolved = false;
-        const onDone = () => {
-          if (resolved) return;
-          resolved = true;
-          handleReady();
-        };
+          activeLoadsRef.current++;
+          loadingSetRef.current.add(job.index);
 
-        img.onload = onDone;
-        img.onerror = () => {
-          loadingSetRef.current.delete(idx);
-        };
+          const runLoad = async () => {
+            try {
+              let blob = blobsRef.current[job.index];
+              if (!blob) {
+                const res = await fetch(getFrameUrl(job.index));
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                blob = await res.blob();
+                blobsRef.current[job.index] = blob;
+              }
+              if (isUnmountedRef.current) return;
 
-        if (typeof img.decode === "function") {
-          img.decode().then(onDone).catch(onDone);
+              let bmp: ImageBitmap;
+              if (isMobileViewport) {
+                try {
+                  bmp = await createImageBitmap(blob, {
+                    resizeWidth: 854,
+                    resizeHeight: 480,
+                    resizeQuality: "medium",
+                  });
+                } catch {
+                  bmp = await createImageBitmap(blob);
+                }
+              } else {
+                bmp = await createImageBitmap(blob);
+              }
+
+              if (isUnmountedRef.current) {
+                bmp.close();
+                return;
+              }
+
+              framesRef.current[job.index] = bmp;
+              if (job.onLoaded) job.onLoaded();
+              const currentTarget = Math.round(currentFrameRef.current) % TOTAL_TAJ_FRAMES;
+              if (currentTarget === job.index && lastDrawnIndexRef.current !== job.index) {
+                renderFrameIndex(job.index);
+              }
+            } catch {
+              // Skip failed frame gracefully; fallback uses nearest loaded frame
+            } finally {
+              loadingSetRef.current.delete(job.index);
+              activeLoadsRef.current = Math.max(0, activeLoadsRef.current - 1);
+              pump();
+            }
+          };
+
+          void runLoad();
         }
+      };
+      pump();
+    }, [getFrameUrl, renderFrameIndex]);
+
+    const loadSingleFrame = useCallback(
+      (idx: number, onLoaded?: () => void, priority = false) => {
+        if (isUnmountedRef.current || idx < 0 || idx >= TOTAL_TAJ_FRAMES) return;
+        if (framesRef.current[idx] || loadingSetRef.current.has(idx)) return;
+        if (queuedSetRef.current.has(idx)) {
+          if (priority) {
+            const existingIdx = loadQueueRef.current.findIndex((j) => j.index === idx);
+            if (existingIdx > 0) {
+              const [item] = loadQueueRef.current.splice(existingIdx, 1);
+              item.priority = true;
+              loadQueueRef.current.unshift(item);
+            }
+          }
+          return;
+        }
+
+        queuedSetRef.current.add(idx);
+        const entry = { index: idx, priority, onLoaded };
+        if (priority) {
+          loadQueueRef.current.unshift(entry);
+        } else {
+          loadQueueRef.current.push(entry);
+        }
+        pumpTajQueue();
       },
-      [getFrameUrl, renderFrameIndex]
+      [pumpTajQueue]
     );
 
-    // Priority preloader around current scroll angle (+/- 10 frames)
+    // Priority preloader around current rotation angle in active direction
     const prioritizeFramesAround = useCallback(
-      (centerIndex: number) => {
-        const radius = 10;
-        loadSingleFrame(centerIndex);
-        for (let r = 1; r <= radius; r++) {
-          loadSingleFrame(centerIndex + r);
-          loadSingleFrame(centerIndex - r);
+      (centerIndex: number, dir = 1) => {
+        if (centerIndex === lastPrioritizedRef.current) return;
+        lastPrioritizedRef.current = centerIndex;
+        loadSingleFrame(centerIndex, undefined, true);
+        for (let r = 1; r <= 6; r++) {
+          loadSingleFrame((centerIndex + r * dir + TOTAL_TAJ_FRAMES) % TOTAL_TAJ_FRAMES, undefined, true);
         }
       },
       [loadSingleFrame]
     );
 
-    // Wake loop helper - continuous auto-rotation with velocity-based scroll influence
+    // Wake loop helper - continuous auto-rotation with velocity-based scroll & drag influence
     const wakeLoop = useCallback(() => {
-      if (!rafIdRef.current && isVisibleRef.current) {
+      if (!rafIdRef.current && isVisibleRef.current && !isUnmountedRef.current) {
+        const prefersReducedMotion =
+          typeof window !== "undefined" &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const baseSpeed = prefersReducedMotion ? 0 : 0.12;
+
         const loop = () => {
-          if (!isVisibleRef.current) {
+          if (!isVisibleRef.current || isUnmountedRef.current) {
             rafIdRef.current = null;
             return;
           }
 
-          // 1. Smoothly decay scroll velocity to 0 when user is not actively scrolling
+          // 1. Smoothly decay scroll/drag velocity to 0
           scrollVelocityRef.current *= 0.91;
           if (Math.abs(scrollVelocityRef.current) < 0.003) {
             scrollVelocityRef.current = 0;
           }
 
-          // 2. Target rotation speed combines base slow automatic rotation + scroll velocity
-          const targetSpeed = 0.12 + scrollVelocityRef.current;
+          // 2. Target rotation speed combines base automatic rotation + scroll/drag velocity
+          const targetSpeed = baseSpeed + scrollVelocityRef.current;
 
-          // 3. Smoothly lerp actual speed toward target speed (damping & acceleration)
+          // 3. Smoothly lerp actual speed toward target speed
           currentSpeedRef.current += (targetSpeed - currentSpeedRef.current) * 0.14;
+
+          if (prefersReducedMotion && Math.abs(currentSpeedRef.current) < 0.004 && scrollVelocityRef.current === 0) {
+            rafIdRef.current = null;
+            return;
+          }
 
           // 4. Advance frame with continuous modulo wraparound (NEVER resets to 0)
           let nextFrame = currentFrameRef.current + currentSpeedRef.current;
@@ -298,7 +416,7 @@ export default function AgraDestinationExplorer() {
           }
           currentFrameRef.current = nextFrame;
 
-          // 5. Draw frame
+          // 5. Draw only when frame index changes
           const frameToDraw = Math.round(currentFrameRef.current) % TOTAL_TAJ_FRAMES;
           if (frameToDraw !== lastDrawnIndexRef.current) {
             renderFrameIndex(frameToDraw);
@@ -311,32 +429,48 @@ export default function AgraDestinationExplorer() {
       }
     }, [renderFrameIndex]);
 
-    // Preload and Scroll Setup
+    // Preload and Scroll Setup (defers 120-frame preloading until user nears Agra section)
     useEffect(() => {
+      isUnmountedRef.current = false;
       updateDimensions();
 
-      // 1. Immediately load key milestone frames
-      [0, 15, 30, 45, 60, 75, 90, 105, 119].forEach((f) => loadSingleFrame(f));
-      loadSingleFrame(0, () => {
-        renderFrameIndex(0);
-      });
+      // Load only frame 0 immediately for instant poster render without starving Hero
+      loadSingleFrame(
+        0,
+        () => {
+          renderFrameIndex(0);
+        },
+        true
+      );
 
-      // 2. Rapidly preload all frames in fast batches so all 120 frames are ready in memory
-      let batchStart = 1;
-      const preloadAll = () => {
-        const batchEnd = Math.min(batchStart + 12, TOTAL_TAJ_FRAMES);
-        for (let i = batchStart; i < batchEnd; i++) {
-          loadSingleFrame(i);
-        }
-        batchStart = batchEnd;
-        if (batchStart < TOTAL_TAJ_FRAMES) {
-          setTimeout(preloadAll, 16);
-        }
+      let preloadTimer: ReturnType<typeof setTimeout> | null = null;
+      const startTajPreload = () => {
+        if (hasPreloadedRef.current || isUnmountedRef.current) return;
+        hasPreloadedRef.current = true;
+
+        // Milestone anchor frames first
+        [15, 30, 45, 60, 75, 90, 105, 119].forEach((f) => loadSingleFrame(f, undefined, true));
+
+        // Progressive background batching (4 frames per idle step)
+        let batchStart = 1;
+        const preloadAll = () => {
+          if (isUnmountedRef.current || batchStart >= TOTAL_TAJ_FRAMES) return;
+          const batchEnd = Math.min(batchStart + 4, TOTAL_TAJ_FRAMES);
+          for (let i = batchStart; i < batchEnd; i++) {
+            loadSingleFrame(i);
+          }
+          batchStart = batchEnd;
+          if (batchStart < TOTAL_TAJ_FRAMES) {
+            preloadTimer = setTimeout(preloadAll, 40);
+          }
+        };
+        preloadAll();
       };
-      preloadAll();
 
-      // 3. Scroll Listener: Influences rotation speed & direction based on scroll velocity
+      // Scroll Listener: Only runs velocity logic when Agra Explorer is visible
       const handleScroll = () => {
+        if (!isVisibleRef.current) return;
+
         const currentY = window.scrollY;
         const now = performance.now();
         const dt = Math.max(8, now - (lastScrollTimeRef.current || now));
@@ -345,74 +479,87 @@ export default function AgraDestinationExplorer() {
         lastScrollYRef.current = currentY;
         lastScrollTimeRef.current = now;
 
-        // Calculate scroll velocity (px / ms)
         const pxPerMs = dy / dt;
-
-        // Influence factor:
-        // scrolling down (dy > 0) -> rotates forward
-        // scrolling up (dy < 0) -> rotates backward
-        // faster scrolling -> faster rotation
         const influence = pxPerMs * 0.95;
-        // Clamp influence between -2.6 and +2.6 frames/tick to keep animation crystal clear
         scrollVelocityRef.current = Math.max(-2.6, Math.min(2.6, influence));
 
-        // Prioritize loading nearby frames in rotation direction
         const dir = influence >= 0 ? 1 : -1;
-        const currentIdx = Math.round(currentFrameRef.current);
-        for (let r = 1; r <= 8; r++) {
-          loadSingleFrame((currentIdx + r * dir + TOTAL_TAJ_FRAMES) % TOTAL_TAJ_FRAMES);
-        }
+        const currentIdx = Math.round(currentFrameRef.current) % TOTAL_TAJ_FRAMES;
+        prioritizeFramesAround(currentIdx, dir);
 
         wakeLoop();
       };
 
       window.addEventListener("scroll", handleScroll, { passive: true });
 
-      // 4. Window Resize Handler with dimension caching
-      let resizeTimer: NodeJS.Timeout | null = null;
+      // Window Resize Handler with dimension caching
+      let resizeTimer: ReturnType<typeof setTimeout> | null = null;
       const handleResize = () => {
         if (resizeTimer) clearTimeout(resizeTimer);
         resizeTimer = setTimeout(() => {
           updateDimensions();
           renderFrameIndex(Math.round(currentFrameRef.current) % TOTAL_TAJ_FRAMES);
-        }, 50);
+        }, 80);
       };
       window.addEventListener("resize", handleResize, { passive: true });
 
-      // 5. IntersectionObserver: Pause loop when off-screen, resume when in-view
-      let observer: IntersectionObserver | null = null;
+      // Near-viewport preloader (starts downloading Taj frames 700px before reaching section)
+      let preloadObserver: IntersectionObserver | null = null;
+      // Active visibility observer (runs 60fps loop ONLY when on-screen)
+      let visibilityObserver: IntersectionObserver | null = null;
+
       if (typeof IntersectionObserver !== "undefined" && outerContainerRef.current) {
-        observer = new IntersectionObserver(
+        preloadObserver = new IntersectionObserver(
+          (entries) => {
+            if (entries[0].isIntersecting) {
+              startTajPreload();
+              preloadObserver?.disconnect();
+            }
+          },
+          { rootMargin: "700px 0px" }
+        );
+        preloadObserver.observe(outerContainerRef.current);
+
+        visibilityObserver = new IntersectionObserver(
           (entries) => {
             const entry = entries[0];
             isVisibleRef.current = entry.isIntersecting;
             if (entry.isIntersecting) {
+              startTajPreload();
               lastScrollYRef.current = window.scrollY;
               lastScrollTimeRef.current = performance.now();
               wakeLoop();
-            } else {
-              if (rafIdRef.current) {
-                cancelAnimationFrame(rafIdRef.current);
-                rafIdRef.current = null;
-              }
+            } else if (rafIdRef.current) {
+              cancelAnimationFrame(rafIdRef.current);
+              rafIdRef.current = null;
             }
           },
           { threshold: 0.05 }
         );
-        observer.observe(outerContainerRef.current);
+        visibilityObserver.observe(outerContainerRef.current);
+      } else {
+        startTajPreload();
       }
 
+      const frameBitmaps = framesRef.current;
       return () => {
+        isUnmountedRef.current = true;
         window.removeEventListener("scroll", handleScroll);
         window.removeEventListener("resize", handleResize);
         if (resizeTimer) clearTimeout(resizeTimer);
-        if (observer) observer.disconnect();
+        if (preloadTimer) clearTimeout(preloadTimer);
+        preloadObserver?.disconnect();
+        visibilityObserver?.disconnect();
         if (rafIdRef.current) {
           cancelAnimationFrame(rafIdRef.current);
           rafIdRef.current = null;
         }
+        for (let i = 0; i < frameBitmaps.length; i++) {
+          frameBitmaps[i]?.close();
+          frameBitmaps[i] = null;
+        }
       };
-    }, [loadSingleFrame, renderFrameIndex, updateDimensions, wakeLoop]);
+    }, [loadSingleFrame, prioritizeFramesAround, renderFrameIndex, updateDimensions, wakeLoop]);
 
     // Pointer drag to rotate support (interactive 360° drag)
     const isDraggingRef = useRef<boolean>(false);
@@ -428,8 +575,11 @@ export default function AgraDestinationExplorer() {
       if (!isDraggingRef.current) return;
       const dx = e.clientX - dragStartXRef.current;
       dragStartXRef.current = e.clientX;
-      // Inject drag velocity into scrollVelocityRef
-      scrollVelocityRef.current = -(dx / 4.5);
+      // Inject responsive drag velocity and prioritize frames in drag direction
+      const velocity = Math.max(-3.0, Math.min(3.0, -(dx / 4.2)));
+      scrollVelocityRef.current = velocity;
+      const currentIdx = Math.round(currentFrameRef.current) % TOTAL_TAJ_FRAMES;
+      prioritizeFramesAround(currentIdx, velocity >= 0 ? 1 : -1);
       wakeLoop();
     };
 
@@ -462,7 +612,7 @@ export default function AgraDestinationExplorer() {
             className="object-cover object-center filter brightness-[0.70] saturate-[1.12]"
           />
           {/* Deep atmospheric veil ensuring the beach stays a subtle background */}
-          <div className="absolute inset-0 bg-[#0c0813]/55 mix-blend-multiply" />
+          <div className="absolute inset-0 bg-[#0c0813]/65" />
           <div className="absolute inset-0 bg-gradient-to-t from-[#0A070D] via-transparent to-[#0A070D] opacity-90" />
           <div className="absolute inset-0 bg-gradient-to-r from-[#0A070D]/40 via-transparent to-[#0A070D]/40" />
         </div>
@@ -480,7 +630,7 @@ export default function AgraDestinationExplorer() {
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            className="lg:col-span-7 rounded-[30px] sm:rounded-[36px] bg-[rgba(18,12,24,0.72)] backdrop-blur-2xl border border-[#F49AC3]/30 shadow-[0_30px_90px_rgba(0,0,0,0.7),inset_0_1px_1px_rgba(255,255,255,0.14),0_0_35px_rgba(244,154,195,0.06)] p-6 sm:p-7 lg:p-8 flex flex-col justify-between relative overflow-hidden group select-none cursor-grab active:cursor-grabbing min-h-[540px] lg:min-h-0"
+            className="lg:col-span-7 rounded-[30px] sm:rounded-[36px] bg-[rgba(18,12,24,0.78)] backdrop-blur-md border border-[#F49AC3]/30 shadow-[0_30px_90px_rgba(0,0,0,0.7),inset_0_1px_1px_rgba(255,255,255,0.14),0_0_35px_rgba(244,154,195,0.06)] p-6 sm:p-7 lg:p-8 flex flex-col justify-between relative overflow-hidden group select-none cursor-grab active:cursor-grabbing min-h-[540px] lg:min-h-0"
           >
             {/* 360° Taj Mahal Canvas Animation Engine - Seamlessly blended into sunset clouds */}
             <canvas
@@ -489,7 +639,7 @@ export default function AgraDestinationExplorer() {
                 maskImage: "linear-gradient(to bottom, transparent 0%, transparent 16%, black 36%, black 100%)",
                 WebkitMaskImage: "linear-gradient(to bottom, transparent 0%, transparent 16%, black 36%, black 100%)",
               }}
-              className="absolute inset-0 w-full h-full object-cover z-0 pointer-events-none"
+              className="absolute inset-0 w-full h-full object-cover z-0 pointer-events-none [transform:translateZ(0)]"
             />
 
             {/* Subtle Atmospheric Vignette over Canvas for Text Contrast */}
@@ -541,7 +691,7 @@ export default function AgraDestinationExplorer() {
 
             {/* Bottom: Floating Taj Mahal Information Card (Exact Reference Pill) */}
             <div className="relative z-20 w-full mt-auto pt-4 pointer-events-none">
-              <div className="pointer-events-auto w-full p-2.5 sm:p-3 rounded-full bg-[rgba(26,14,32,0.82)] backdrop-blur-2xl border border-[#F49AC3]/40 shadow-[0_16px_40px_rgba(0,0,0,0.6)] flex items-center justify-between gap-3">
+              <div className="pointer-events-auto w-full p-2.5 sm:p-3 rounded-full bg-[rgba(26,14,32,0.86)] backdrop-blur-md border border-[#F49AC3]/40 shadow-[0_16px_40px_rgba(0,0,0,0.6)] flex items-center justify-between gap-3">
                 {/* Left: Glowing Sakura Pin Icon + Details */}
                 <div className="flex items-center gap-3 min-w-0 pl-1">
                   <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-gradient-to-tr from-[#9C326A] to-[#E2669C] flex items-center justify-center text-white flex-shrink-0 shadow-[0_0_15px_rgba(226,102,156,0.4)]">
@@ -568,10 +718,12 @@ export default function AgraDestinationExplorer() {
                 {/* Right: Favorite Heart & Navigation Icons */}
                 <div className="flex items-center gap-2 flex-shrink-0 pr-1">
                   <button
+                    type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setIsLiked(!isLiked);
+                      void toggleFavorite("taj-mahal");
                     }}
+                    aria-label={isLiked ? "Remove Taj Mahal from favorites" : "Save Taj Mahal to favorites"}
                     className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center border transition-all duration-300 ${
                       isLiked
                         ? "bg-[#FF78B4]/30 border-[#FF78B4] text-[#FF78B4] shadow-[0_0_12px_rgba(255,120,180,0.5)]"
@@ -608,7 +760,7 @@ export default function AgraDestinationExplorer() {
           {/* ============================================================= */}
           {/* RIGHT PANEL: 40% Width (col-span-5) - Must-See In Agra Glass Panel */}
           {/* ============================================================= */}
-          <div className="lg:col-span-5 rounded-[30px] sm:rounded-[36px] bg-[rgba(18,12,24,0.72)] backdrop-blur-2xl border border-[#F49AC3]/30 shadow-[0_30px_90px_rgba(0,0,0,0.7),inset_0_1px_1px_rgba(255,255,255,0.14),0_0_35px_rgba(244,154,195,0.06)] p-6 sm:p-7 flex flex-col justify-between overflow-hidden">
+          <div className="lg:col-span-5 rounded-[30px] sm:rounded-[36px] bg-[rgba(18,12,24,0.78)] backdrop-blur-md border border-[#F49AC3]/30 shadow-[0_30px_90px_rgba(0,0,0,0.7),inset_0_1px_1px_rgba(255,255,255,0.14),0_0_35px_rgba(244,154,195,0.06)] p-6 sm:p-7 flex flex-col justify-between overflow-hidden">
             
             {/* Header */}
             <div className="mb-3 sm:mb-4">
@@ -628,11 +780,13 @@ export default function AgraDestinationExplorer() {
 
             {/* 5 Vertical Destination Cards (Exact Reference List) */}
             <div className="flex flex-col gap-2 sm:gap-2.5 flex-1 justify-between">
-              {MUST_SEE_DESTINATIONS.map((dest) => (
+              {mustSeeDestinations.map((dest) => {
+                const bookmarked = isFavorite(dest.id);
+                return (
                 <div
                   key={dest.id}
-                  onClick={() => setSelectedDestination(dest)}
-                  className="group flex items-center justify-between gap-3 p-2.5 rounded-2xl bg-[rgba(26,16,33,0.55)] hover:bg-[rgba(38,22,48,0.85)] border border-[#F49AC3]/20 hover:border-[#FF78B4]/50 backdrop-blur-xl transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_8px_25px_rgba(244,154,195,0.15)] cursor-pointer"
+                  onClick={() => void handleOpenSpotlight(dest)}
+                  className="group flex items-center justify-between gap-3 p-2.5 rounded-2xl bg-[rgba(26,16,33,0.72)] hover:bg-[rgba(38,22,48,0.92)] border border-[#F49AC3]/20 hover:border-[#FF78B4]/50 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_8px_25px_rgba(244,154,195,0.15)] cursor-pointer"
                 >
                   {/* Small thumbnail image */}
                   <div className="relative w-14 h-14 rounded-xl overflow-hidden flex-shrink-0 border border-white/15 shadow-inner">
@@ -662,14 +816,32 @@ export default function AgraDestinationExplorer() {
                     </p>
                   </div>
 
-                  {/* Right: Clean Outline Bookmark Icon matching reference */}
-                  <div className="text-white/60 group-hover:text-white flex items-center justify-center flex-shrink-0 transition-colors pr-2">
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  {/* Right: Interactive Bookmark Icon matching reference */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void toggleFavorite(dest.id);
+                    }}
+                    aria-label={bookmarked ? `Remove ${dest.name} from favorites` : `Save ${dest.name} to favorites`}
+                    title={bookmarked ? "Saved to favorites" : "Save destination"}
+                    className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 transition-all mr-1 ${
+                      bookmarked
+                        ? "text-[#FF78B4] bg-[#FF78B4]/15"
+                        : "text-white/60 hover:text-white hover:bg-white/10"
+                    }`}
+                  >
+                    <svg
+                      className={`w-4 h-4 ${bookmarked ? "fill-[#FF78B4]" : "fill-none"}`}
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                    >
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
                     </svg>
-                  </div>
+                  </button>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
           </div>
@@ -749,19 +921,52 @@ export default function AgraDestinationExplorer() {
             </div>
 
             {/* Actions */}
-            <div className="flex items-center justify-between pt-2">
-              <a
-                href={`https://maps.google.com/?q=${encodeURIComponent(
-                  selectedDestination.name + " " + selectedDestination.location
-                )}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn-tripora-cta !py-2.5 !px-5 !text-xs"
-              >
-                <span>Navigate on Google Maps →</span>
-              </a>
+            {agraTripStatus && (
+              <div className="mb-3 px-3.5 py-2 rounded-xl bg-[#FF9FC7]/10 border border-[#FF9FC7]/30 text-xs font-mono text-[#FFD1E3] flex items-center justify-between gap-2">
+                <span>{agraTripStatus}</span>
+                <Link href="/trips" className="underline text-[#FF9FC7] hover:text-white whitespace-nowrap">
+                  View My Trips →
+                </Link>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <a
+                  href={`https://maps.google.com/?q=${encodeURIComponent(
+                    selectedDestination.name + " " + selectedDestination.location
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-tripora-cta !py-2.5 !px-5 !text-xs"
+                >
+                  <span>Navigate on Google Maps →</span>
+                </a>
+
+                <button
+                  type="button"
+                  onClick={() => void toggleFavorite(selectedDestination.id)}
+                  className={`px-3.5 py-2.5 rounded-full text-xs font-mono uppercase tracking-wider border transition-colors ${
+                    isFavorite(selectedDestination.id)
+                      ? "bg-[#FF78B4]/20 border-[#FF78B4] text-[#FFD1E3]"
+                      : "bg-white/[0.06] border-white/15 text-[#E8CBD8] hover:text-white"
+                  }`}
+                >
+                  {isFavorite(selectedDestination.id) ? "Saved ♥" : "Save"}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={planningAgraTrip}
+                  onClick={() => void handlePlanAgraTrip(selectedDestination)}
+                  className="px-3.5 py-2.5 rounded-full text-xs font-mono uppercase tracking-wider bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-[#FFFDFE] disabled:opacity-60"
+                >
+                  {planningAgraTrip ? "Saving..." : "Save to My Trips"}
+                </button>
+              </div>
 
               <button
+                type="button"
                 onClick={() => setSelectedDestination(null)}
                 className="text-xs font-semibold uppercase tracking-wider text-[#E8CBD8] hover:text-white"
               >
