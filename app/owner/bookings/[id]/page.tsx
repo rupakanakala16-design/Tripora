@@ -525,7 +525,7 @@ function OwnerBookingDetailContent({
             </div>
           </section>
 
-          {/* Read-Only Cashfree Sandbox & Historical Payment Ledger */}
+          {/* Read-Only Tripora Demo Gateway & Historical Payment Ledger */}
           <section
             data-testid="owner-payment-details-card"
             className="bento-card-glass p-6 space-y-4"
@@ -598,13 +598,12 @@ function OwnerBookingDetailContent({
                 <span className="font-mono text-[#E8CBD8]/75">Gateway Mode</span>
                 <span className="font-mono text-[#FFFDFE]">
                   {booking.payment_provider === "demo_mode"
-                    ? "Demo Mode (Simulated — No Funds)"
-                    : booking.payment_provider === "cashfree_sandbox"
-                      ? "Cashfree Sandbox (TEST MODE)"
-                      : booking.payment_provider === "razorpay_test" ||
-                          booking.payment_provider === "payu_sandbox"
-                        ? "Historical Test Gateway Record"
-                        : booking.payment_provider || "Not Initiated"}
+                    ? "Tripora Demo Gateway (Simulated — No Funds)"
+                    : booking.payment_provider === "razorpay_test" ||
+                        booking.payment_provider === "payu_sandbox" ||
+                        booking.payment_provider === "cashfree_sandbox"
+                      ? "Historical Test Gateway Record"
+                      : booking.payment_provider || "Not Initiated"}
                 </span>
               </div>
               <div className="flex justify-between gap-2">
@@ -616,12 +615,12 @@ function OwnerBookingDetailContent({
               <div className="flex justify-between gap-2">
                 <span className="font-mono text-[#E8CBD8]/75">Gateway Verification</span>
                 <span className="font-mono text-[#FFFDFE]">
-                  {booking.payment_verified ? "Verified (Cashfree Server API / Legacy)" : "Unverified"}
+                  {booking.payment_verified ? "Verified (Demo / Historical Ledger)" : "Unverified"}
                 </span>
               </div>
               <div className="pt-2 border-t border-white/10 space-y-1">
                 <span className="text-[10px] font-mono uppercase text-[#E8CBD8]/70 block">
-                  Gateway Order ID (Cashfree order_id)
+                  Gateway Transaction / Order Ref
                 </span>
                 <span className="font-mono text-[11px] text-[#FFFDFE] break-all block">
                   {booking.gateway_order_id || "—"}
@@ -629,7 +628,7 @@ function OwnerBookingDetailContent({
               </div>
               <div className="space-y-1">
                 <span className="text-[10px] font-mono uppercase text-[#E8CBD8]/70 block">
-                  Gateway Payment ID (cf_payment_id)
+                  Gateway Payment / Receipt ID
                 </span>
                 <span className="font-mono text-[11px] text-[#FFD1E3] break-all block">
                   {booking.gateway_payment_id || "—"}

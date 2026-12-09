@@ -12,7 +12,7 @@ import {
   type BookingRecord,
 } from "@/lib/booking-types";
 import BookingHeader from "../../components/BookingHeader";
-import CashfreePaymentPanel from "../../components/CashfreePaymentPanel";
+import DemoPaymentPanel from "../../components/DemoPaymentPanel";
 
 function BookingDetailContent({ bookingId }: { bookingId: string }) {
   const searchParams = useSearchParams();
@@ -274,8 +274,8 @@ function BookingDetailContent({ bookingId }: { bookingId: string }) {
             </div>
           </section>
 
-          {/* Unified Cashfree Sandbox (TEST MODE) Payment Section */}
-          <CashfreePaymentPanel
+          {/* Unified Tripora Demo Payment Gateway Section */}
+          <DemoPaymentPanel
             booking={booking}
             accessToken={resolveToken()}
             onBookingUpdated={setBooking}

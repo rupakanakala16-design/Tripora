@@ -124,47 +124,7 @@ const ALL_NET_BANKS = [
   "Yes Bank",
 ] as const;
 
-type GatewayMode = "checking" | "cashfree_sandbox" | "demo_mode" | "unavailable";
-
-interface CashfreeCheckoutResult {
-  error?: { message?: string };
-  redirect?: boolean;
-  paymentDetails?: unknown;
-}
-
-interface CashfreeSdkInstance {
-  checkout: (options: {
-    paymentSessionId: string;
-    redirectTarget?: "_self" | "_blank" | "_top" | "_modal";
-  }) => Promise<CashfreeCheckoutResult>;
-}
-
-type CashfreeSdkFactory = (config: {
-  mode: "sandbox" | "production";
-}) => CashfreeSdkInstance;
-
-function loadCashfreeSdk(): Promise<boolean> {
-  if (typeof window === "undefined") return Promise.resolve(false);
-  const w = window as unknown as { Cashfree?: CashfreeSdkFactory };
-  if (w.Cashfree) return Promise.resolve(true);
-
-  return new Promise((resolve) => {
-    const existing = document.querySelector<HTMLScriptElement>(
-      'script[src="https://sdk.cashfree.com/js/v3/cashfree.js"]'
-    );
-    if (existing) {
-      existing.addEventListener("load", () => resolve(true), { once: true });
-      existing.addEventListener("error", () => resolve(false), { once: true });
-      return;
-    }
-    const script = document.createElement("script");
-    script.src = "https://sdk.cashfree.com/js/v3/cashfree.js";
-    script.async = true;
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
-  });
-}
+type GatewayMode = "checking" | "demo_mode" | "unavailable";
 
 function CheckoutContent({ bookingId }: { bookingId: string }) {
   const searchParams = useSearchParams();
@@ -281,12 +241,10 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
       if (!active) return;
       if (statusRes && statusRes.ok) {
         const statusJson = await statusRes.json().catch(() => null);
-        if (statusJson?.provider === "cashfree_sandbox") {
-          setGatewayMode("cashfree_sandbox");
-        } else if (statusJson?.demoModeAllowed) {
-          setGatewayMode("demo_mode");
-        } else {
+        if (statusJson?.demoModeAllowed === false) {
           setGatewayMode("unavailable");
+        } else {
+          setGatewayMode("demo_mode");
         }
       } else {
         setGatewayMode("demo_mode");
@@ -529,96 +487,6 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
 
   const pendingTxnParam = searchParams.get("pendingTxnid") || "";
 
-  const launchCashfreeSandboxCheckout = async () => {
-    if (!booking) return;
-    setProcessingLabel("Creating Cashfree Sandbox order & payment session on server...");
-    setStep("processing");
-
-    try {
-      const requestPlan = getAttemptPlan();
-      const orderRes = await fetch("/api/payments/cashfree/create-order", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { "x-booking-token": token } : {}),
-        },
-        body: JSON.stringify({
-          bookingId: booking.id,
-          paymentPlan: requestPlan,
-          paymentMethod: selectedMethod,
-          accessToken: token || undefined,
-        }),
-      });
-      const orderJson = await orderRes.json().catch(() => null);
-
-      if (!orderRes.ok) {
-        if (orderJson?.code === "CASHFREE_NOT_CONFIGURED") {
-          setGatewayMode("demo_mode");
-          setStep("confirm_demo");
-          setCheckoutNotice({
-            type: "info",
-            text: "Cashfree Sandbox credentials are not configured on this server yet. Switched safely to Demo Checkout mode.",
-          });
-          return;
-        }
-        setStep("select");
-        setCheckoutNotice({
-          type: "error",
-          text: orderJson?.error || "Could not create Cashfree Sandbox payment order.",
-        });
-        return;
-      }
-
-      if (!orderJson?.paymentSessionId) {
-        setStep("select");
-        setCheckoutNotice({
-          type: "error",
-          text: "Server did not return a valid Cashfree paymentSessionId.",
-        });
-        return;
-      }
-
-      setProcessingLabel(
-        `Loading Cashfree Sandbox Hosted Redirect Checkout (${formatPaymentMethodLabel(selectedMethod)})...`
-      );
-      const sdkLoaded = await loadCashfreeSdk();
-      const CashfreeFactory = (
-        window as unknown as { Cashfree?: CashfreeSdkFactory }
-      ).Cashfree;
-
-      if (!sdkLoaded || !CashfreeFactory) {
-        setStep("select");
-        setCheckoutNotice({
-          type: "error",
-          text: "Could not load Cashfree Web SDK (sdk.cashfree.com). Please check network access and retry.",
-        });
-        return;
-      }
-
-      const cashfree = CashfreeFactory({ mode: "sandbox" });
-      const checkoutResult = await cashfree.checkout({
-        paymentSessionId: String(orderJson.paymentSessionId),
-        redirectTarget: "_self",
-      });
-
-      if (checkoutResult?.error) {
-        setStep("select");
-        setCheckoutNotice({
-          type: "error",
-          text:
-            checkoutResult.error.message ||
-            "Cashfree Sandbox checkout could not redirect. Please retry.",
-        });
-      }
-    } catch {
-      setStep("select");
-      setCheckoutNotice({
-        type: "error",
-        text: "Network error initializing Cashfree Sandbox Checkout.",
-      });
-    }
-  };
-
   const handleContinueToPayment = async () => {
     setCheckoutNotice(null);
     if (selectedMethod === "upi_id") {
@@ -632,21 +500,16 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
       }
     }
 
-    if (gatewayMode === "cashfree_sandbox") {
-      void launchCashfreeSandboxCheckout();
-      return;
-    }
-
     if (gatewayMode === "unavailable") {
       setCheckoutNotice({
         type: "error",
-        text: "Payment gateway is currently unavailable under current server configuration.",
+        text: "Tripora Demo Payment Gateway is currently unavailable under current server configuration.",
       });
       return;
     }
 
     setProcessingLabel(
-      `Creating Tripora Demo session for ${formatPaymentMethodLabel(selectedMethod)}...`
+      `Creating fresh Tripora Demo session for ${formatPaymentMethodLabel(selectedMethod)}...`
     );
     setStep("processing");
     const created = await createDemoSession(selectedMethod);
@@ -845,21 +708,11 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
 
         <div
           data-testid="demo-mode-banner"
-          className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-[11px] font-mono ${
-            gatewayMode === "cashfree_sandbox"
-              ? "bg-emerald-500/15 border-emerald-400/50 text-emerald-200"
-              : "bg-[#16B8B0]/15 border-[#16B8B0]/50 text-[#7EEAE4]"
-          }`}
+          className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-[11px] font-mono bg-[#16B8B0]/15 border-[#16B8B0]/50 text-[#7EEAE4]"
         >
-          <span
-            className={`w-2 h-2 rounded-full animate-pulse ${
-              gatewayMode === "cashfree_sandbox" ? "bg-emerald-400" : "bg-[#16B8B0]"
-            }`}
-          />
+          <span className="w-2 h-2 rounded-full animate-pulse bg-[#16B8B0]" />
           <span>
-            {gatewayMode === "cashfree_sandbox"
-              ? "CASHFREE SANDBOX • TEST MODE (NO REAL MONEY CHARGED)"
-              : "DEMO MODE • STUDENT PROJECT SIMULATION (NO REAL MONEY TRANSFERRED)"}
+            TRIPORA DEMO GATEWAY • STUDENT PROJECT SIMULATION (NO REAL MONEY TRANSFERRED)
           </span>
         </div>
       </div>
@@ -1037,17 +890,13 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
               >
                 <div>
                   <span className="text-[10px] font-mono uppercase tracking-widest text-[#FF9FC7]">
-                    {gatewayMode === "cashfree_sandbox"
-                      ? "STEP 2 • SELECT PAYMENT METHOD (CASHFREE SANDBOX TEST MODE)"
-                      : "STEP 2 • SELECT PAYMENT METHOD (DEMO CHECKOUT)"}
+                    STEP 2 • SELECT PAYMENT METHOD (TRIPORA DEMO GATEWAY)
                   </span>
                   <h2 className="font-display font-bold text-2xl text-[#FFFDFE] mt-0.5">
                     Choose How You Would Like to Pay
                   </h2>
                   <p className="text-xs text-[#E8CBD8]/80 mt-1">
-                    {gatewayMode === "cashfree_sandbox"
-                      ? "Choose UPI, Credit/Debit Card, or Net Banking to launch Cashfree Sandbox Hosted Redirect Checkout."
-                      : "Select UPI, Card, or Net Banking for clearly labelled Demo Checkout simulation. Never enter real sensitive credentials."}
+                    Select UPI, QR Simulator, Card, Net Banking, or Wallet for clearly labelled simulated Demo Checkout. Never enter real sensitive credentials.
                   </p>
                 </div>
 
@@ -1071,16 +920,17 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
                           type="button"
                           data-testid={`method-${opt.id}`}
                           onClick={() => {
+                            const switchingToQr = opt.id === "upi_qr" && selectedMethod !== "upi_qr";
                             setSelectedMethod(opt.id);
                             setCheckoutNotice(null);
-                            if (opt.id === "upi_qr" && gatewayMode === "demo_mode") {
+                            if (opt.id === "upi_qr" && gatewayMode !== "unavailable") {
                               const currentPlan = getAttemptPlan();
                               const stale =
                                 !demoQrSession ||
                                 demoQrSession.methodId !== "upi_qr" ||
                                 demoQrSession.paymentPlan !== currentPlan ||
                                 qrRemainingSec <= 0;
-                              if (stale) {
+                              if (switchingToQr || stale) {
                                 void createDemoSession("upi_qr");
                               }
                             }
@@ -1231,6 +1081,15 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
                                   className="px-3 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-[11px] font-mono uppercase text-[#E8CBD8] cursor-pointer"
                                 >
                                   {checkingQrStatus ? "Checking..." : "Check Status"}
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid="refresh-demo-qr-btn"
+                                  onClick={() => void createDemoSession("upi_qr")}
+                                  disabled={qrLoading}
+                                  className="px-3 py-1.5 rounded-full bg-[#16B8B0]/15 hover:bg-[#16B8B0]/30 border border-[#16B8B0]/45 text-[11px] font-mono uppercase text-[#7EEAE4] cursor-pointer"
+                                >
+                                  {qrLoading ? "Generating..." : "New QR Session"}
                                 </button>
                               </div>
                             ) : (
@@ -1779,8 +1638,7 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
               <div className="flex justify-between gap-2">
                 <span className="text-[#E8CBD8]/75">Selected Method</span>
                 <span className="font-mono text-[#FFD1E3]">
-                  {formatPaymentMethodLabel(selectedMethod)}{" "}
-                  {gatewayMode === "cashfree_sandbox" ? "(Cashfree Sandbox TEST)" : "(Demo)"}
+                  {formatPaymentMethodLabel(selectedMethod)} (Demo)
                 </span>
               </div>
               <div className="flex justify-between gap-2">

@@ -23,7 +23,6 @@ function PaymentSuccessContent({ bookingId }: { bookingId: string }) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const paramToken = searchParams.get("token") || "";
-  const urlModeParam = searchParams.get("mode") || "";
   const urlMethodParam = searchParams.get("method") || "";
 
   useEffect(() => {
@@ -65,16 +64,10 @@ function PaymentSuccessContent({ bookingId }: { bookingId: string }) {
     tokenForUrl ? `?token=${encodeURIComponent(tokenForUrl)}` : ""
   }`;
   const latestPayment = booking?.payments?.[0] || null;
-  const isDemoReceipt =
-    urlModeParam === "demo" ||
-    booking?.payment_provider === "demo_mode" ||
-    Boolean(latestPayment?.is_demo || latestPayment?.provider === "demo_mode");
   const resolvedMethodLabel =
     urlMethodParam || latestPayment?.payment_method
       ? formatPaymentMethodLabel(urlMethodParam || latestPayment?.payment_method)
-      : isDemoReceipt
-        ? "Simulated Demo Checkout"
-        : "Cashfree Sandbox (TEST MODE)";
+      : "Tripora Demo Checkout (Simulated)";
 
   return (
     <div className="relative z-10 max-w-3xl mx-auto px-6 sm:px-10 py-14 space-y-8">
@@ -99,7 +92,7 @@ function PaymentSuccessContent({ bookingId }: { bookingId: string }) {
             Current Payment Status: {formatPaymentStatusLabel(booking.payment_status)}
           </h1>
           <p className="text-xs text-[#E8CBD8]/80">
-            This reservation does not have a verified Cashfree Sandbox payment yet.
+            This reservation does not have a completed Tripora Demo payment yet.
           </p>
           <Link href={dossierHref} className="btn-tripora-cta inline-flex !py-2.5 !px-6 !text-xs">
             Return to Booking &amp; Complete Payment →
@@ -116,40 +109,24 @@ function PaymentSuccessContent({ bookingId }: { bookingId: string }) {
         >
           <div className="space-y-2 text-center">
             <span
-              className={`inline-flex items-center gap-2 px-3.5 py-1 rounded-full border text-[11px] font-mono uppercase tracking-widest ${
-                isDemoReceipt
-                  ? "bg-[#16B8B0]/20 border-[#16B8B0]/50 text-[#7EEAE4]"
-                  : isBookingPartiallyPaid(booking.payment_status)
-                    ? "bg-amber-500/20 border-amber-400/45 text-amber-200"
-                    : "bg-emerald-500/20 border-emerald-400/45 text-emerald-200"
-              }`}
+              className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full border text-[11px] font-mono uppercase tracking-widest bg-[#16B8B0]/20 border-[#16B8B0]/50 text-[#7EEAE4]"
             >
               ✓{" "}
-              {isDemoReceipt
-                ? "DEMO MODE RECEIPT — NO REAL MONEY TRANSFERRED"
-                : isBookingPartiallyPaid(booking.payment_status)
-                  ? "ADVANCE DEPOSIT VERIFIED (CASHFREE SANDBOX TEST)"
-                  : "CASHFREE SANDBOX TEST PAYMENT VERIFIED"}
+              {isBookingPartiallyPaid(booking.payment_status)
+                ? "DEMO ADVANCE RECEIPT — NO REAL MONEY TRANSFERRED"
+                : "DEMO MODE RECEIPT — NO REAL MONEY TRANSFERRED"}
             </span>
             <h1 className="font-display font-extrabold text-3xl sm:text-4xl text-[#FFFDFE]">
-              {isDemoReceipt
-                ? isBookingPartiallyPaid(booking.payment_status)
-                  ? "Booking Confirmed • Demo Advance Recorded"
-                  : "Booking Confirmed • Payment Successful"
-                : isBookingPartiallyPaid(booking.payment_status)
-                  ? "Booking Confirmed • Advance Payment Received"
-                  : "Booking Confirmed • Payment Successful"}
+              {isBookingPartiallyPaid(booking.payment_status)
+                ? "Booking Confirmed • Demo Advance Recorded"
+                : "Booking Confirmed • Demo Payment Successful"}
             </h1>
             <p className="text-xs sm:text-sm text-[#E8CBD8]/85 max-w-lg mx-auto">
-              {isDemoReceipt
-                ? `Simulated payment recorded via ${resolvedMethodLabel} in Demo Mode (no actual funds were transferred).${
-                    isBookingPartiallyPaid(booking.payment_status)
-                      ? ` Remaining demo balance: ${formatINR(booking.remaining_balance ?? 0)}.`
-                      : ""
-                  }`
-                : isBookingPartiallyPaid(booking.payment_status)
-                  ? `Your Cashfree Sandbox advance deposit was verified on the server. Your remaining balance of ${formatINR(booking.remaining_balance ?? 0)} can be paid anytime from your booking page.`
-                  : "Your Cashfree Sandbox payment was verified on the server and linked to your Tripora reservation."}
+              {`Simulated payment recorded via ${resolvedMethodLabel} in Tripora Demo Mode (no actual funds were transferred).${
+                isBookingPartiallyPaid(booking.payment_status)
+                  ? ` Remaining demo balance: ${formatINR(booking.remaining_balance ?? 0)}.`
+                  : ""
+              }`}
             </p>
           </div>
 
@@ -229,17 +206,15 @@ function PaymentSuccessContent({ bookingId }: { bookingId: string }) {
             </div>
             <div>
               <span className="text-[10px] font-mono uppercase text-[#FF9FC7] block">
-                {isDemoReceipt ? "Demo Method / Mode" : "Cashfree Order ID"}
+                Demo Method / Transaction Ref
               </span>
               <span className="font-mono text-[#E8CBD8] break-all">
-                {isDemoReceipt
-                  ? `${resolvedMethodLabel} (${booking.gateway_order_id || searchParams.get("orderId") || "DEMO"})`
-                  : booking.gateway_order_id || searchParams.get("orderId") || "—"}
+                {`${resolvedMethodLabel} (${booking.gateway_order_id || searchParams.get("orderId") || "DEMO"})`}
               </span>
             </div>
             <div>
               <span className="text-[10px] font-mono uppercase text-[#FF9FC7] block">
-                {isDemoReceipt ? "Simulated Reference ID" : "Cashfree Payment ID (cf_payment_id)"}
+                Simulated Reference ID
               </span>
               <span className="font-mono text-[#E8CBD8] break-all">
                 {booking.gateway_payment_id || searchParams.get("paymentId") || "—"}

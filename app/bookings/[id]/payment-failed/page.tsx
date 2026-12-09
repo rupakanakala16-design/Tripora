@@ -29,7 +29,6 @@ function PaymentFailedContent({ bookingId }: { bookingId: string }) {
         : "failed";
   const reason = searchParams.get("reason") || "";
   const orderId = searchParams.get("orderId") || searchParams.get("txnid") || "";
-  const isDemoMode = searchParams.get("mode") === "demo";
 
   useEffect(() => {
     let active = true;
@@ -96,13 +95,11 @@ function PaymentFailedContent({ bookingId }: { bookingId: string }) {
         >
           <div className="space-y-2 text-center">
             <span className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-rose-500/20 border border-rose-400/45 text-[11px] font-mono uppercase tracking-widest text-rose-200">
-              {isDemoMode || booking.payment_provider === "demo_mode"
-                ? outcome === "user_dropped"
-                  ? "DEMO MODE • USER_DROPPED (CANCELLED BY USER)"
-                  : "DEMO MODE • SIMULATED PAYMENT FAILED"
+              {outcome === "user_dropped"
+                ? "DEMO MODE • USER_DROPPED (CANCELLED BY USER)"
                 : outcome === "cancelled"
-                  ? "CASHFREE SANDBOX CHECKOUT CANCELLED"
-                  : "CASHFREE SANDBOX TEST PAYMENT FAILED"}
+                  ? "DEMO MODE • CHECKOUT CANCELLED BEFORE COMPLETION"
+                  : "DEMO MODE • SIMULATED PAYMENT FAILED"}
             </span>
             <h1 className="font-display font-extrabold text-3xl text-[#FFFDFE]">
               {outcome === "user_dropped"
@@ -163,7 +160,7 @@ function PaymentFailedContent({ bookingId }: { bookingId: string }) {
             {(orderId || booking.gateway_order_id) && (
               <div className="sm:col-span-2">
                 <span className="text-[10px] font-mono uppercase text-[#FF9FC7] block">
-                  Last Cashfree Order ID
+                  Last Gateway Reference ID
                 </span>
                 <span className="font-mono text-[#E8CBD8] break-all">
                   {orderId || booking.gateway_order_id}
@@ -200,7 +197,7 @@ export default function PaymentFailedPage({
   return (
     <main className="relative min-h-screen w-full bg-[#09080B] text-[#FFFDFE] overflow-x-clip">
       <div className="fixed top-0 right-1/4 w-[600px] h-[550px] bg-[radial-gradient(circle,rgba(255,159,199,0.08)_0%,transparent_70%)] rounded-full pointer-events-none" />
-      <BookingHeader subtitle="CASHFREE SANDBOX TEST PAYMENT STATUS" activeNav="bookings" />
+      <BookingHeader subtitle="DEMO GATEWAY PAYMENT STATUS" activeNav="bookings" />
       <Suspense
         fallback={
           <div className="max-w-3xl mx-auto px-6 py-16 text-center text-xs font-mono text-[#E8CBD8]">

@@ -20,7 +20,7 @@ import { INITIAL_DESTINATIONS, resolveDestinationImage } from "@/lib/destination
 import BookingHeader from "../components/BookingHeader";
 import BookingSummaryCard from "../components/BookingSummaryCard";
 import ItineraryDayCard from "../components/ItineraryDayCard";
-import CashfreePaymentPanel from "../components/CashfreePaymentPanel";
+import DemoPaymentPanel from "../components/DemoPaymentPanel";
 import TravellerDetailsForm, { type TravellerFormState } from "../components/TravellerDetailsForm";
 
 function defaultDateOffset(days: number): string {
@@ -913,7 +913,7 @@ function CustomTripsContent() {
 
           {savedCustomBooking && (
             <div ref={paymentSectionRef}>
-              <CashfreePaymentPanel
+              <DemoPaymentPanel
                 booking={savedCustomBooking}
                 accessToken={savedCustomToken}
                 initialPaymentPlan={selectedPaymentPlan}

@@ -18,7 +18,7 @@ import {
   type PaymentPlan,
 } from "@/lib/booking-types";
 
-interface CashfreePaymentPanelProps {
+interface DemoPaymentPanelProps {
   booking: BookingRecord;
   accessToken?: string | null;
   initialPaymentPlan?: PaymentPlan;
@@ -26,12 +26,12 @@ interface CashfreePaymentPanelProps {
   showDossierLink?: boolean;
 }
 
-export default function CashfreePaymentPanel({
+export default function DemoPaymentPanel({
   booking,
   accessToken,
   initialPaymentPlan,
   showDossierLink = false,
-}: CashfreePaymentPanelProps) {
+}: DemoPaymentPanelProps) {
   const [selectedPlan, setSelectedPlan] = useState<PaymentPlan>(
     initialPaymentPlan || booking.payment_plan || "full"
   );
@@ -71,12 +71,10 @@ export default function CashfreePaymentPanel({
     return `Pay Now ${formatINR(planBreakdown.amountPayableNow)} →`;
   })();
 
-  const isDemoMode = booking.payment_provider === "demo_mode";
-
   return (
     <section
       id="payment-section"
-      data-testid="cashfree-payment-section"
+      data-testid="demo-payment-section"
       className="bento-card-glass p-6 sm:p-8 border-[#FF9FC7]/45 bg-[#140D17]/90 space-y-6"
     >
       {/* Section Header */}
@@ -94,21 +92,19 @@ export default function CashfreePaymentPanel({
             }`}
           >
             {fullyPaid
-              ? isDemoMode
-                ? "✓ PAID IN FULL (DEMO MODE)"
-                : "✓ PAID IN FULL (CASHFREE SANDBOX TEST MODE)"
+              ? "✓ PAID IN FULL (DEMO GATEWAY — SIMULATED)"
               : partiallyPaid
-                ? `✓ ${advancePercent}% ADVANCE PAID • BALANCE DUE`
+                ? `✓ ${advancePercent}% DEMO ADVANCE PAID • BALANCE DUE`
                 : booking.booking_status === "cancelled" || booking.booking_status === "rejected"
                   ? "PAYMENT INELIGIBLE — BOOKING CLOSED"
-                  : "STEP 2 • CASHFREE SANDBOX (TEST MODE) PAYMENT"}
+                  : "STEP 2 • TRIPORA DEMO PAYMENT GATEWAY (SIMULATED)"}
           </span>
           <h2 className="font-display font-extrabold text-2xl sm:text-3xl text-[#FFFDFE] mt-1">
             {fullyPaid
               ? "Booking Payment Completed"
               : partiallyPaid
                 ? "Complete Remaining Balance Payment"
-                : "Review & Complete Payment"}
+                : "Review & Complete Demo Payment"}
           </h2>
         </div>
 
@@ -120,7 +116,7 @@ export default function CashfreePaymentPanel({
                 ? "bg-amber-400/15 border-amber-300/45 text-amber-200"
                 : booking.payment_status === "failed"
                   ? "bg-rose-500/15 border-rose-400/40 text-rose-200"
-                  : "bg-[#FF9FC7]/15 border-[#FF9FC7]/40 text-[#FFD1E3]"
+                  : "bg-[#16B8B0]/15 border-[#16B8B0]/45 text-[#7EEAE4]"
           }`}
           data-testid="payment-panel-status"
         >
@@ -132,7 +128,7 @@ export default function CashfreePaymentPanel({
       {canInitiatePayment && !partiallyPaid && (
         <div className="space-y-2.5">
           <span className="text-[10px] font-mono uppercase tracking-wider text-[#FF9FC7] block">
-            Select Payment Option (Cashfree Sandbox • TEST MODE)
+            Select Payment Option (Tripora Demo Gateway • Simulated Only)
           </span>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <button
@@ -154,7 +150,7 @@ export default function CashfreePaymentPanel({
                 </span>
               </div>
               <p className="text-xs text-[#E8CBD8]/75 mt-1">
-                Pay 100% of confirmed booking amount now • Remaining balance ₹0.
+                Simulate 100% of confirmed booking amount now • Remaining balance ₹0.
               </p>
             </button>
 
@@ -177,7 +173,7 @@ export default function CashfreePaymentPanel({
                 </span>
               </div>
               <p className="text-xs text-[#E8CBD8]/75 mt-1">
-                Pay {formatINR(planBreakdown.advanceAmount)} deposit now •{" "}
+                Simulate {formatINR(planBreakdown.advanceAmount)} deposit now •{" "}
                 <strong className="text-[#FFFDFE]">
                   {formatINR(totalAmount - planBreakdown.advanceAmount)}
                 </strong>{" "}
@@ -336,17 +332,16 @@ export default function CashfreePaymentPanel({
         <div className="text-xs text-[#E8CBD8]/80 max-w-xl">
           {fullyPaid ? (
             <span>
-              Paid {formatINR(totalAmount)} via{" "}
-              {isDemoMode ? "Demo Checkout (Simulated)" : "Cashfree Sandbox (TEST MODE)"} (Ref:{" "}
+              Simulated {formatINR(totalAmount)} settlement recorded via Tripora Demo Gateway (Ref:{" "}
               <strong className="text-[#FFFDFE] font-mono">
                 {booking.gateway_payment_id || booking.gateway_order_id || "Verified"}
               </strong>
-              ).
+              ). No real funds transferred.
             </span>
           ) : partiallyPaid ? (
             <span>
-              Advance deposit of <strong className="text-emerald-200">{formatINR(amountPaid)}</strong> verified. Pay the remaining balance of{" "}
-              <strong className="text-[#FFD1E3]">{formatINR(planBreakdown.amountPayableNow)}</strong> now via Cashfree Sandbox (TEST MODE).
+              Demo advance of <strong className="text-emerald-200">{formatINR(amountPaid)}</strong> recorded. Complete the remaining balance of{" "}
+              <strong className="text-[#FFD1E3]">{formatINR(planBreakdown.amountPayableNow)}</strong> via Tripora Demo Gateway (simulated).
             </span>
           ) : booking.booking_status === "cancelled" || booking.booking_status === "rejected" ? (
             <span>
@@ -358,8 +353,8 @@ export default function CashfreePaymentPanel({
             </span>
           ) : (
             <span>
-              Clicking Pay Now opens Tripora Payment Method Selection (UPI, Cards &amp; Net Banking) with Cashfree Sandbox hosted checkout for{" "}
-              <strong className="text-[#FFD1E3]">{formatINR(planBreakdown.amountPayableNow)}</strong>.
+              Clicking Pay Now opens Tripora Demo Payment Gateway (UPI, QR Simulator, Cards, Net Banking &amp; Wallets) for{" "}
+              <strong className="text-[#FFD1E3]">{formatINR(planBreakdown.amountPayableNow)}</strong>. No real money is charged.
             </span>
           )}
           {booking.payment_failure_reason && !fullyPaid && (
@@ -384,7 +379,7 @@ export default function CashfreePaymentPanel({
               href={`/bookings/${encodeURIComponent(booking.id)}/payment-success${tokenQuery}`}
               className="btn-tripora-cta !py-3 !px-6 !text-xs whitespace-nowrap"
             >
-              View Payment Receipt →
+              View Demo Receipt →
             </Link>
           )}
 
@@ -407,7 +402,7 @@ export default function CashfreePaymentPanel({
       {booking.payments && booking.payments.length > 0 && (
         <div className="pt-3 border-t border-white/10 space-y-2">
           <span className="text-[10px] font-mono uppercase tracking-wider text-[#FF9FC7] block">
-            Payment Transaction Attempts • TEST / DEMO ({booking.payments.length})
+            Payment Transaction Attempts • DEMO ({booking.payments.length})
           </span>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono">
             {booking.payments.slice(0, 6).map((p) => (
@@ -419,9 +414,7 @@ export default function CashfreePaymentPanel({
                   <span className="text-[#FFD1E3] text-[10px] uppercase block">
                     {p.is_demo || p.provider === "demo_mode"
                       ? "[DEMO] "
-                      : p.provider === "cashfree_sandbox"
-                        ? "[CASHFREE SANDBOX TEST] "
-                        : "[HISTORICAL TEST] "}
+                      : "[HISTORICAL TEST] "}
                     {p.payment_method ? `${formatPaymentMethodLabel(p.payment_method)} • ` : ""}
                     {formatPaymentPlanLabel(p.payment_plan, advancePercent)} •{" "}
                     {formatINR(p.amount_inr)}

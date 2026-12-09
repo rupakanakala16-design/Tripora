@@ -226,7 +226,7 @@ function SimulatorContent({ txnid }: { txnid: string }) {
 
   return (
     <div className="relative z-10 w-full max-w-lg mx-auto px-4 sm:px-6 py-8 sm:py-12">
-      {/* Header matching Cashfree-inspired simulator structure with Tripora identity */}
+      {/* Header structured for mobile-first Tripora Demo Payment Simulator */}
       <header className="mb-6 space-y-3 text-center sm:text-left">
         <div className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-white/[0.06] border border-[#FF9FC7]/35">
           <span className="w-2.5 h-2.5 rounded-full bg-[#FF6FAE] shadow-[0_0_12px_rgba(255,111,174,0.9)]" />
