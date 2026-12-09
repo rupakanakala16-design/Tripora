@@ -1,21 +1,22 @@
 import { NextResponse } from "next/server";
-import { getRazorpayTestCredentials } from "@/lib/razorpay";
+import { getCashfreeSandboxCredentials } from "@/lib/cashfree";
 import { isDemoPaymentModeAllowed } from "@/lib/booking-store";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const rp = getRazorpayTestCredentials();
+  const cf = getCashfreeSandboxCredentials();
   const demoModeAllowed = isDemoPaymentModeAllowed();
 
   return NextResponse.json({
-    provider: rp.ok ? "razorpay_test" : demoModeAllowed ? "demo_mode" : "unavailable",
-    razorpayConfigured: rp.ok,
+    provider: cf.ok ? "cashfree_sandbox" : demoModeAllowed ? "demo_mode" : "unavailable",
+    mode: cf.ok ? "sandbox" : demoModeAllowed ? "demo" : "unavailable",
+    cashfreeConfigured: cf.ok,
     demoModeAllowed,
-    message: rp.ok
-      ? "Razorpay Test Mode gateway is active."
+    message: cf.ok
+      ? "Cashfree Payments Sandbox (TEST MODE) is active."
       : demoModeAllowed
-      ? "No live/test payment gateway configured. Running in Demo Checkout mode."
-      : rp.error,
+      ? "Cashfree Sandbox keys not configured yet. Running in clearly labelled Demo Checkout mode."
+      : cf.error,
   });
 }

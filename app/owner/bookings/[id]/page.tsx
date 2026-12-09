@@ -525,7 +525,7 @@ function OwnerBookingDetailContent({
             </div>
           </section>
 
-          {/* Read-Only Razorpay Payment & Transaction Details */}
+          {/* Read-Only Cashfree Sandbox & Historical Payment Ledger */}
           <section
             data-testid="owner-payment-details-card"
             className="bento-card-glass p-6 space-y-4"
@@ -535,9 +535,15 @@ function OwnerBookingDetailContent({
                 SERVER-VERIFIED GATEWAY LEDGER
               </span>
               <h2 className="font-display font-bold text-lg text-[#FFFDFE] mt-0.5">
-                Payment &amp; Razorpay Details
+                Payment &amp; Gateway Details
               </h2>
             </div>
+
+            {booking.payment_provider === "demo_mode" && (
+              <div className="p-3 rounded-xl bg-[#16B8B0]/15 border border-[#16B8B0]/40 text-[11px] font-mono text-[#7EEAE4]">
+                DEMO TRANSACTION — Simulated student demo payment (excluded from real revenue totals).
+              </div>
+            )}
 
             <div className="space-y-2.5 text-xs">
               <div className="flex justify-between gap-2">
@@ -593,9 +599,12 @@ function OwnerBookingDetailContent({
                 <span className="font-mono text-[#FFFDFE]">
                   {booking.payment_provider === "demo_mode"
                     ? "Demo Mode (Simulated — No Funds)"
-                    : booking.payment_provider === "razorpay_test"
-                      ? "Razorpay Test Mode"
-                      : booking.payment_provider || "Not Initiated"}
+                    : booking.payment_provider === "cashfree_sandbox"
+                      ? "Cashfree Sandbox (TEST MODE)"
+                      : booking.payment_provider === "razorpay_test" ||
+                          booking.payment_provider === "payu_sandbox"
+                        ? "Historical Test Gateway Record"
+                        : booking.payment_provider || "Not Initiated"}
                 </span>
               </div>
               <div className="flex justify-between gap-2">
@@ -605,25 +614,25 @@ function OwnerBookingDetailContent({
                 </span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="font-mono text-[#E8CBD8]/75">Signature Check</span>
+                <span className="font-mono text-[#E8CBD8]/75">Gateway Verification</span>
                 <span className="font-mono text-[#FFFDFE]">
-                  {booking.razorpay_signature_verified ? "Verified (HMAC-SHA256)" : "Unverified"}
+                  {booking.payment_verified ? "Verified (Cashfree Server API / Legacy)" : "Unverified"}
                 </span>
               </div>
               <div className="pt-2 border-t border-white/10 space-y-1">
                 <span className="text-[10px] font-mono uppercase text-[#E8CBD8]/70 block">
-                  Razorpay Order ID
+                  Gateway Order ID (Cashfree order_id)
                 </span>
                 <span className="font-mono text-[11px] text-[#FFFDFE] break-all block">
-                  {booking.razorpay_order_id || "—"}
+                  {booking.gateway_order_id || "—"}
                 </span>
               </div>
               <div className="space-y-1">
                 <span className="text-[10px] font-mono uppercase text-[#E8CBD8]/70 block">
-                  Razorpay Transaction ID
+                  Gateway Payment ID (cf_payment_id)
                 </span>
                 <span className="font-mono text-[11px] text-[#FFD1E3] break-all block">
-                  {booking.razorpay_payment_id || "—"}
+                  {booking.gateway_payment_id || "—"}
                 </span>
               </div>
               {booking.payment_failure_reason && (
@@ -647,7 +656,10 @@ function OwnerBookingDetailContent({
                       <div className="flex justify-between gap-2">
                         <span className="text-[#FFFDFE]">
                           {p.is_demo || p.provider === "demo_mode" ? "[DEMO] " : ""}
-                          {p.status.toUpperCase()} •{" "}
+                          {p.failure_code === "USER_DROPPED"
+                            ? "USER_DROPPED"
+                            : p.status.toUpperCase()}{" "}
+                          •{" "}
                           {p.payment_method
                             ? `${formatPaymentMethodLabel(p.payment_method)} • `
                             : ""}
@@ -658,11 +670,11 @@ function OwnerBookingDetailContent({
                         </span>
                       </div>
                       <span className="text-[#E8CBD8]/75 block truncate">
-                        Order: {p.razorpay_order_id}
+                        Order: {p.order_id}
                       </span>
-                      {p.razorpay_payment_id && (
+                      {p.payment_id && (
                         <span className="text-emerald-200/85 block truncate">
-                          Pay: {p.razorpay_payment_id}
+                          Pay ID: {p.payment_id}
                         </span>
                       )}
                     </div>

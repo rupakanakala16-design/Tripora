@@ -5,10 +5,12 @@ import Link from "next/link";
 import {
   formatBookingStatusLabel,
   formatINR,
+  formatPaymentMethodLabel,
   formatPaymentStatusLabel,
   type CustomTripRequest,
   type OwnerBookingRecord,
   type OwnerDashboardMetrics,
+  type PaymentTransactionRecord,
 } from "@/lib/booking-types";
 import OwnerPortalShell from "../components/OwnerPortalShell";
 
@@ -16,6 +18,7 @@ function OwnerOverviewContent({ onUnauthorized }: { onUnauthorized: () => void }
   const [metrics, setMetrics] = useState<OwnerDashboardMetrics | null>(null);
   const [recentBookings, setRecentBookings] = useState<OwnerBookingRecord[]>([]);
   const [recentRequests, setRecentRequests] = useState<CustomTripRequest[]>([]);
+  const [recentDemoTxns, setRecentDemoTxns] = useState<PaymentTransactionRecord[]>([]);
   const [source, setSource] = useState<"supabase" | "local">("local");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -36,6 +39,9 @@ function OwnerOverviewContent({ onUnauthorized }: { onUnauthorized: () => void }
           setRecentBookings(Array.isArray(json.recentBookings) ? json.recentBookings : []);
           setRecentRequests(
             Array.isArray(json.recentCustomRequests) ? json.recentCustomRequests : []
+          );
+          setRecentDemoTxns(
+            Array.isArray(json.recentDemoTransactions) ? json.recentDemoTransactions : []
           );
           setSource(json.source === "supabase" ? "supabase" : "local");
         }
@@ -118,6 +124,20 @@ function OwnerOverviewContent({ onUnauthorized }: { onUnauthorized: () => void }
       note: "Not started or awaiting",
       href: "/owner/bookings?paymentStatus=not_started",
       accent: "text-[#FFFDFE]",
+    },
+    {
+      label: "Real Revenue (Verified)",
+      value: formatINR(metrics.realRevenueInr || 0),
+      note: "Excludes demo gateway transactions",
+      href: "/owner/bookings",
+      accent: "text-emerald-300",
+    },
+    {
+      label: "Demo Simulator Txns",
+      value: metrics.demoTransactionsCount || 0,
+      note: `Simulated volume: ${formatINR(metrics.demoVolumeInr || 0)} (not revenue)`,
+      href: "#demo-transactions-section",
+      accent: "text-[#7EEAE4]",
     },
   ];
 
@@ -274,6 +294,101 @@ function OwnerOverviewContent({ onUnauthorized }: { onUnauthorized: () => void }
           )}
         </section>
       </div>
+
+      {/* Separate Demo Payment Transactions Ledger (Strictly Excluded from Real Revenue) */}
+      <section
+        id="demo-transactions-section"
+        data-testid="owner-demo-transactions-section"
+        className="bento-card-glass p-6 space-y-4 border-[#16B8B0]/35"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
+          <div>
+            <span className="text-[10px] font-mono uppercase tracking-widest text-[#7EEAE4] block">
+              STUDENT PROJECT SIMULATOR • EXCLUDED FROM REAL REVENUE TOTALS
+            </span>
+            <h2 className="font-display font-bold text-xl text-[#FFFDFE] mt-0.5">
+              Demo Transactions Ledger ({metrics.demoTransactionsCount || 0})
+            </h2>
+          </div>
+          <span className="px-3 py-1 rounded-full bg-[#16B8B0]/15 border border-[#16B8B0]/40 text-[11px] font-mono text-[#7EEAE4]">
+            Simulated Settled Total: {formatINR(metrics.demoVolumeInr || 0)}
+          </span>
+        </div>
+
+        {recentDemoTxns.length === 0 ? (
+          <p className="text-xs font-mono text-[#E8CBD8]/75 py-6 text-center">
+            No demo simulator transactions recorded yet.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-white/10 text-[10px] font-mono uppercase tracking-wider text-[#FF9FC7]">
+                  <th className="py-3 px-3">Booking Ref</th>
+                  <th className="py-3 px-3">Transaction Ref</th>
+                  <th className="py-3 px-3">Method</th>
+                  <th className="py-3 px-3">Amount</th>
+                  <th className="py-3 px-3">Status</th>
+                  <th className="py-3 px-3">Indicator</th>
+                  <th className="py-3 px-3">Date</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5 font-mono">
+                {recentDemoTxns.map((tx) => (
+                  <tr key={tx.id} className="hover:bg-white/[0.04]">
+                    <td className="py-3 px-3 text-[#FFD1E3] font-semibold whitespace-nowrap">
+                      <Link
+                        href={`/owner/bookings/${encodeURIComponent(tx.booking_id)}`}
+                        className="hover:underline"
+                      >
+                        {tx.booking_reference}
+                      </Link>
+                      <span className="block text-[10px] text-[#E8CBD8]/60">
+                        ID: {tx.booking_id.slice(0, 8)}...
+                      </span>
+                    </td>
+                    <td className="py-3 px-3 text-[#FFFDFE] whitespace-nowrap">
+                      {tx.order_id}
+                      {tx.payment_id && (
+                        <span className="block text-[10px] text-emerald-200/80">
+                          {tx.payment_id}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-3 text-[#E8CBD8] whitespace-nowrap">
+                      {formatPaymentMethodLabel(tx.payment_method)}
+                    </td>
+                    <td className="py-3 px-3 text-[#FFFDFE] font-bold whitespace-nowrap">
+                      {formatINR(tx.amount_inr)}
+                    </td>
+                    <td className="py-3 px-3 whitespace-nowrap">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] uppercase border ${
+                          tx.status === "verified"
+                            ? "bg-emerald-500/15 border-emerald-400/40 text-emerald-200"
+                            : tx.status === "pending"
+                              ? "bg-amber-500/15 border-amber-300/40 text-amber-200"
+                              : "bg-rose-500/15 border-rose-400/40 text-rose-200"
+                        }`}
+                      >
+                        {tx.failure_code === "USER_DROPPED" ? "USER_DROPPED" : tx.status}
+                      </span>
+                    </td>
+                    <td className="py-3 px-3 whitespace-nowrap">
+                      <span className="px-2 py-0.5 rounded bg-[#16B8B0]/15 border border-[#16B8B0]/40 text-[10px] text-[#7EEAE4]">
+                        DEMO PAYMENT
+                      </span>
+                    </td>
+                    <td className="py-3 px-3 text-[#E8CBD8]/75 whitespace-nowrap">
+                      {new Date(tx.paid_at || tx.created_at).toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

@@ -3,6 +3,7 @@
 import React, { Suspense, use, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { fetchAuthorizedBookingClient } from "@/lib/booking-checkout-client";
 import {
   formatBookingStatusLabel,
   formatINR,
@@ -36,18 +37,14 @@ function PaymentSuccessContent({ bookingId }: { bookingId: string }) {
           token = "";
         }
       }
-      const query = token ? `?token=${encodeURIComponent(token)}` : "";
       try {
-        const res = await fetch(`/api/bookings/${encodeURIComponent(bookingId)}${query}`, {
-          cache: "no-store",
-        });
-        const json = await res.json();
+        const result = await fetchAuthorizedBookingClient(bookingId, token);
         if (!active) return;
-        if (!res.ok) {
-          setErrorMsg(json.error || "Unable to verify payment receipt.");
+        if (!result.ok || !result.booking) {
+          setErrorMsg(result.error || "Unable to verify payment receipt.");
           return;
         }
-        setBooking(json.booking as BookingRecord);
+        setBooking(result.booking);
       } catch {
         if (active) setErrorMsg("Network error loading payment confirmation.");
       } finally {
@@ -77,7 +74,7 @@ function PaymentSuccessContent({ bookingId }: { bookingId: string }) {
       ? formatPaymentMethodLabel(urlMethodParam || latestPayment?.payment_method)
       : isDemoReceipt
         ? "Simulated Demo Checkout"
-        : "Razorpay Test Checkout";
+        : "Cashfree Sandbox (TEST MODE)";
 
   return (
     <div className="relative z-10 max-w-3xl mx-auto px-6 sm:px-10 py-14 space-y-8">
@@ -102,7 +99,7 @@ function PaymentSuccessContent({ bookingId }: { bookingId: string }) {
             Current Payment Status: {formatPaymentStatusLabel(booking.payment_status)}
           </h1>
           <p className="text-xs text-[#E8CBD8]/80">
-            This reservation does not have a verified Razorpay test payment yet.
+            This reservation does not have a verified Cashfree Sandbox payment yet.
           </p>
           <Link href={dossierHref} className="btn-tripora-cta inline-flex !py-2.5 !px-6 !text-xs">
             Return to Booking &amp; Complete Payment →
@@ -131,14 +128,14 @@ function PaymentSuccessContent({ bookingId }: { bookingId: string }) {
               {isDemoReceipt
                 ? "DEMO MODE RECEIPT — NO REAL MONEY TRANSFERRED"
                 : isBookingPartiallyPaid(booking.payment_status)
-                  ? "ADVANCE DEPOSIT VERIFIED (RAZORPAY TEST)"
-                  : "RAZORPAY TEST PAYMENT VERIFIED"}
+                  ? "ADVANCE DEPOSIT VERIFIED (CASHFREE SANDBOX TEST)"
+                  : "CASHFREE SANDBOX TEST PAYMENT VERIFIED"}
             </span>
             <h1 className="font-display font-extrabold text-3xl sm:text-4xl text-[#FFFDFE]">
               {isDemoReceipt
                 ? isBookingPartiallyPaid(booking.payment_status)
                   ? "Booking Confirmed • Demo Advance Recorded"
-                  : "Booking Confirmed • Demo Receipt Generated"
+                  : "Booking Confirmed • Payment Successful"
                 : isBookingPartiallyPaid(booking.payment_status)
                   ? "Booking Confirmed • Advance Payment Received"
                   : "Booking Confirmed • Payment Successful"}
@@ -151,8 +148,8 @@ function PaymentSuccessContent({ bookingId }: { bookingId: string }) {
                       : ""
                   }`
                 : isBookingPartiallyPaid(booking.payment_status)
-                  ? `Your test-mode Razorpay advance deposit signature was verified on the server. Your remaining balance of ${formatINR(booking.remaining_balance ?? 0)} can be paid anytime from your booking page.`
-                  : "Your test-mode Razorpay signature was verified on the server and linked to your Tripora reservation."}
+                  ? `Your Cashfree Sandbox advance deposit was verified on the server. Your remaining balance of ${formatINR(booking.remaining_balance ?? 0)} can be paid anytime from your booking page.`
+                  : "Your Cashfree Sandbox payment was verified on the server and linked to your Tripora reservation."}
             </p>
           </div>
 
@@ -232,20 +229,20 @@ function PaymentSuccessContent({ bookingId }: { bookingId: string }) {
             </div>
             <div>
               <span className="text-[10px] font-mono uppercase text-[#FF9FC7] block">
-                {isDemoReceipt ? "Demo Method / Mode" : "Razorpay Order ID"}
+                {isDemoReceipt ? "Demo Method / Mode" : "Cashfree Order ID"}
               </span>
               <span className="font-mono text-[#E8CBD8] break-all">
                 {isDemoReceipt
-                  ? `${resolvedMethodLabel} (${booking.razorpay_order_id || searchParams.get("orderId") || "DEMO"})`
-                  : booking.razorpay_order_id || searchParams.get("orderId") || "—"}
+                  ? `${resolvedMethodLabel} (${booking.gateway_order_id || searchParams.get("orderId") || "DEMO"})`
+                  : booking.gateway_order_id || searchParams.get("orderId") || "—"}
               </span>
             </div>
             <div>
               <span className="text-[10px] font-mono uppercase text-[#FF9FC7] block">
-                {isDemoReceipt ? "Simulated Reference ID" : "Razorpay Payment ID"}
+                {isDemoReceipt ? "Simulated Reference ID" : "Cashfree Payment ID (cf_payment_id)"}
               </span>
               <span className="font-mono text-[#E8CBD8] break-all">
-                {booking.razorpay_payment_id || searchParams.get("paymentId") || "—"}
+                {booking.gateway_payment_id || searchParams.get("paymentId") || "—"}
               </span>
             </div>
             <div>

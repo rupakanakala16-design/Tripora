@@ -4,6 +4,7 @@ import React, { Suspense, use, useCallback, useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { fetchAuthorizedBookingClient } from "@/lib/booking-checkout-client";
 import {
   calculatePaymentAmounts,
   getAdvancePaymentPercent,
@@ -69,12 +70,19 @@ const UPI_OPTIONS: UpiOption[] = [
   },
   {
     id: "upi_qr",
-    label: "QR Code",
+    label: "QR Payment",
     badge: "QR",
-    description: "Preview simulated Tripora QR code checkout",
+    description: "Scan on a second mobile phone to open Tripora Payment Simulator",
     accent: "from-[#16B8B0]/25 to-[#59416F]/25 border-[#16B8B0]/45",
   },
 ];
+
+const DEMO_WALLETS = [
+  "Amazon Pay Wallet (Demo)",
+  "PhonePe Wallet (Demo)",
+  "Paytm Wallet (Demo)",
+  "Mobikwik Wallet (Demo)",
+] as const;
 
 const OTHER_UPI_APPS = [
   "BHIM UPI",
@@ -116,36 +124,33 @@ const ALL_NET_BANKS = [
   "Yes Bank",
 ] as const;
 
-type GatewayMode = "checking" | "razorpay_test" | "demo_mode" | "unavailable";
+type GatewayMode = "checking" | "cashfree_sandbox" | "demo_mode" | "unavailable";
 
-interface RazorpaySuccessPayload {
-  razorpay_order_id: string;
-  razorpay_payment_id: string;
-  razorpay_signature: string;
+interface CashfreeCheckoutResult {
+  error?: { message?: string };
+  redirect?: boolean;
+  paymentDetails?: unknown;
 }
 
-interface RazorpayFailedEvent {
-  error?: {
-    code?: string;
-    description?: string;
-  };
+interface CashfreeSdkInstance {
+  checkout: (options: {
+    paymentSessionId: string;
+    redirectTarget?: "_self" | "_blank" | "_top" | "_modal";
+  }) => Promise<CashfreeCheckoutResult>;
 }
 
-interface RazorpayWindowInstance {
-  on: (event: string, handler: (response: RazorpayFailedEvent) => void) => void;
-  open: () => void;
-}
+type CashfreeSdkFactory = (config: {
+  mode: "sandbox" | "production";
+}) => CashfreeSdkInstance;
 
-type RazorpayWindowConstructor = new (options: Record<string, unknown>) => RazorpayWindowInstance;
-
-function loadRazorpayCheckoutScript(): Promise<boolean> {
+function loadCashfreeSdk(): Promise<boolean> {
   if (typeof window === "undefined") return Promise.resolve(false);
-  const w = window as unknown as { Razorpay?: RazorpayWindowConstructor };
-  if (w.Razorpay) return Promise.resolve(true);
+  const w = window as unknown as { Cashfree?: CashfreeSdkFactory };
+  if (w.Cashfree) return Promise.resolve(true);
 
   return new Promise((resolve) => {
     const existing = document.querySelector<HTMLScriptElement>(
-      'script[src="https://checkout.razorpay.com/v1/checkout.js"]'
+      'script[src="https://sdk.cashfree.com/js/v3/cashfree.js"]'
     );
     if (existing) {
       existing.addEventListener("load", () => resolve(true), { once: true });
@@ -153,18 +158,12 @@ function loadRazorpayCheckoutScript(): Promise<boolean> {
       return;
     }
     const script = document.createElement("script");
-    script.src = "https://checkout.razorpay.com/v1/checkout.js";
+    script.src = "https://sdk.cashfree.com/js/v3/cashfree.js";
     script.async = true;
     script.onload = () => resolve(true);
     script.onerror = () => resolve(false);
     document.body.appendChild(script);
   });
-}
-
-function mapMethodToRazorpayHint(method: DemoPaymentMethodId): "upi" | "card" | "netbanking" {
-  if (method === "card_credit" || method === "card_debit") return "card";
-  if (method === "net_banking") return "netbanking";
-  return "upi";
 }
 
 function CheckoutContent({ bookingId }: { bookingId: string }) {
@@ -188,6 +187,7 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
     DEMO_CARDS.card_debit[0].id
   );
   const [selectedBank, setSelectedBank] = useState<string>(DEMO_BANKS[0].id);
+  const [selectedWallet, setSelectedWallet] = useState<string>(DEMO_WALLETS[0]);
 
   const [step, setStep] = useState<"select" | "processing" | "confirm_demo">("select");
   const [processingLabel, setProcessingLabel] = useState<string>(
@@ -198,6 +198,23 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
     type: "error" | "pending" | "info";
     text: string;
   } | null>(null);
+
+  // Live Scannable QR & Simulator session state
+  const [demoQrSession, setDemoQrSession] = useState<{
+    txnid: string;
+    expMs: number;
+    sig: string;
+    simulatorPath: string;
+    mobileQrUrl: string;
+    lanDetected: boolean;
+    qrDataUrl: string;
+    amountInr: number;
+    paymentPlan: string;
+    methodId: DemoPaymentMethodId;
+  } | null>(null);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrRemainingSec, setQrRemainingSec] = useState(0);
+  const [checkingQrStatus, setCheckingQrStatus] = useState(false);
 
   // Guest recovery state if cookie isn't matched
   const [lookupRef, setLookupRef] = useState("");
@@ -222,22 +239,18 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
   const loadBooking = useCallback(
     async (explicitToken?: string) => {
       const tk = explicitToken ?? resolveToken();
-      const q = tk ? `?token=${encodeURIComponent(tk)}` : "";
       try {
-        const res = await fetch(`/api/bookings/${encodeURIComponent(bookingId)}${q}`, {
-          cache: "no-store",
-        });
-        const json = await res.json();
-        if (res.status === 401 || res.status === 403) {
+        const result = await fetchAuthorizedBookingClient(bookingId, tk);
+        if (result.status === 401 || result.status === 403) {
           setAccessDenied(true);
           setErrorMsg(null);
           return;
         }
-        if (!res.ok) {
-          setErrorMsg(json.error || "Unable to load booking checkout.");
+        if (!result.ok || !result.booking) {
+          setErrorMsg(result.error || "Booking not found.");
           return;
         }
-        const b = json.booking as BookingRecord;
+        const b = result.booking;
         setBooking(b);
         const queryPlan = searchParams.get("plan");
         if (queryPlan === "advance" || queryPlan === "full") {
@@ -268,8 +281,8 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
       if (!active) return;
       if (statusRes && statusRes.ok) {
         const statusJson = await statusRes.json().catch(() => null);
-        if (statusJson?.provider === "razorpay_test") {
-          setGatewayMode("razorpay_test");
+        if (statusJson?.provider === "cashfree_sandbox") {
+          setGatewayMode("cashfree_sandbox");
         } else if (statusJson?.demoModeAllowed) {
           setGatewayMode("demo_mode");
         } else {
@@ -327,30 +340,203 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
         return selectedDebitPreset;
       case "net_banking":
         return selectedBank;
+      case "wallet":
+        return selectedWallet;
       case "upi_qr":
-        return "Simulated QR Preview";
+        return "Tripora Simulator QR";
       default:
-        return "Instant Demo Flow";
+        return "Demo Flow";
     }
   };
 
-  const getAttemptPlan = () => {
+  const getAttemptPlan = useCallback(() => {
     if (!booking) return selectedPlan;
     const amountPaidNow = Math.max(0, Math.round(Number(booking.amount_paid) || 0));
     const isPartially =
       isBookingPartiallyPaid(booking.payment_status) ||
       (amountPaidNow > 0 && amountPaidNow < booking.total_amount);
     return isPartially ? "remaining_balance" : selectedPlan;
-  };
+  }, [booking, selectedPlan]);
 
-  const launchRazorpayCheckout = async () => {
+  const createDemoSession = useCallback(
+    async (methodOverride?: DemoPaymentMethodId, planOverride?: PaymentPlan) => {
+      if (!booking) return null;
+      const targetMethod = methodOverride || selectedMethod;
+      const amountPaidNow = Math.max(0, Math.round(Number(booking.amount_paid) || 0));
+      const isPartially =
+        isBookingPartiallyPaid(booking.payment_status) ||
+        (amountPaidNow > 0 && amountPaidNow < booking.total_amount);
+      const requestPlan = isPartially
+        ? "remaining_balance"
+        : planOverride || getAttemptPlan();
+      setQrLoading(true);
+      setCheckoutNotice(null);
+      try {
+        const res = await fetch("/api/payments/demo/create-session", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { "x-booking-token": token } : {}),
+          },
+          body: JSON.stringify({
+            bookingId: booking.id,
+            paymentPlan: requestPlan,
+            methodId: targetMethod,
+            methodDetail:
+              targetMethod === "upi_other"
+                ? selectedOtherUpiApp
+                : targetMethod === "upi_id"
+                  ? demoUpiId.trim() || "traveller.demo@upi"
+                  : targetMethod === "card_credit"
+                    ? selectedCreditPreset
+                    : targetMethod === "card_debit"
+                      ? selectedDebitPreset
+                      : targetMethod === "net_banking"
+                        ? selectedBank
+                        : targetMethod === "wallet"
+                          ? selectedWallet
+                          : "Tripora QR Simulator",
+            accessToken: token || undefined,
+          }),
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.txnid) {
+          setCheckoutNotice({
+            type: "error",
+            text: json?.error || "Could not start demo simulator session.",
+          });
+          return null;
+        }
+
+        const nextSession = {
+          txnid: json.txnid as string,
+          expMs: Number(json.expMs),
+          sig: json.sig as string,
+          simulatorPath: json.simulatorPath as string,
+          mobileQrUrl: json.mobileQrUrl as string,
+          lanDetected: Boolean(json.lanDetected),
+          qrDataUrl: json.qrDataUrl as string,
+          amountInr: Number(json.amountInr),
+          paymentPlan: String(json.paymentPlan),
+          methodId: targetMethod,
+        };
+        setDemoQrSession(nextSession);
+        setQrRemainingSec(Math.max(0, Math.floor((nextSession.expMs - Date.now()) / 1000)));
+        return nextSession;
+      } catch {
+        setCheckoutNotice({
+          type: "error",
+          text: "Network error starting Tripora Demo Gateway session.",
+        });
+        return null;
+      } finally {
+        setQrLoading(false);
+      }
+    },
+    [
+      booking,
+      demoUpiId,
+      getAttemptPlan,
+      selectedBank,
+      selectedCreditPreset,
+      selectedDebitPreset,
+      selectedMethod,
+      selectedOtherUpiApp,
+      selectedWallet,
+      token,
+    ]
+  );
+
+  const pollDemoSessionStatus = useCallback(
+    async (txnidToCheck: string, manualCheck = false) => {
+      if (!booking || !txnidToCheck) return;
+      if (manualCheck) setCheckingQrStatus(true);
+      try {
+        const res = await fetch(
+          `/api/payments/demo/session?bookingId=${encodeURIComponent(
+            booking.id
+          )}&txnid=${encodeURIComponent(txnidToCheck)}${tokenAmp}`,
+          { cache: "no-store" }
+        );
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.ok) return;
+
+        const simState = json.simulatorState as string;
+        if (json.booking) {
+          setBooking(json.booking as BookingRecord);
+        }
+
+        if (simState === "SUCCESS") {
+          router.push(
+            `/bookings/${encodeURIComponent(booking.id)}/payment-success?mode=demo&orderId=${encodeURIComponent(
+              txnidToCheck
+            )}&paymentId=${encodeURIComponent(
+              json.paymentId || ""
+            )}&method=${encodeURIComponent(demoQrSession?.methodId || selectedMethod)}${tokenAmp}`
+          );
+          return;
+        }
+
+        if (simState === "USER_DROPPED" || simState === "FAILED") {
+          const outcomeSlug = simState === "USER_DROPPED" ? "user_dropped" : "failed";
+          router.push(
+            `/bookings/${encodeURIComponent(booking.id)}/payment-failed?mode=demo&outcome=${outcomeSlug}&orderId=${encodeURIComponent(
+              txnidToCheck
+            )}&reason=${encodeURIComponent(json.failureReason || "")}${tokenAmp}`
+          );
+          return;
+        }
+
+        if (simState === "PENDING" && manualCheck) {
+          setCheckoutNotice({
+            type: "pending",
+            text: `Transaction ${txnidToCheck} is currently PENDING confirmation in Tripora Payment Simulator. You can complete it in the simulator or check status again.`,
+          });
+        } else if (simState === "EXPIRED") {
+          setQrRemainingSec(0);
+          setCheckoutNotice({
+            type: "info",
+            text: "Demo QR session expired. Generate a fresh QR code to continue.",
+          });
+        }
+      } catch {
+        // Ignore transient poll failure
+      } finally {
+        if (manualCheck) setCheckingQrStatus(false);
+      }
+    },
+    [booking, demoQrSession, router, selectedMethod, tokenAmp]
+  );
+
+  // Countdown + polling loop while QR / Simulator session is active
+  useEffect(() => {
+    if (!demoQrSession || !booking) return;
+
+    const tick = window.setInterval(() => {
+      const secs = Math.max(0, Math.floor((demoQrSession.expMs - Date.now()) / 1000));
+      setQrRemainingSec(secs);
+    }, 1000);
+
+    const poll = window.setInterval(() => {
+      void pollDemoSessionStatus(demoQrSession.txnid, false);
+    }, 2500);
+
+    return () => {
+      window.clearInterval(tick);
+      window.clearInterval(poll);
+    };
+  }, [booking, demoQrSession, pollDemoSessionStatus]);
+
+  const pendingTxnParam = searchParams.get("pendingTxnid") || "";
+
+  const launchCashfreeSandboxCheckout = async () => {
     if (!booking) return;
-    setProcessingLabel("Creating verified Razorpay Test order on server...");
+    setProcessingLabel("Creating Cashfree Sandbox order & payment session on server...");
     setStep("processing");
 
     try {
       const requestPlan = getAttemptPlan();
-      const orderRes = await fetch("/api/payments/razorpay/create-order", {
+      const orderRes = await fetch("/api/payments/cashfree/create-order", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -359,166 +545,81 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
         body: JSON.stringify({
           bookingId: booking.id,
           paymentPlan: requestPlan,
+          paymentMethod: selectedMethod,
           accessToken: token || undefined,
         }),
       });
-      const orderJson = await orderRes.json();
+      const orderJson = await orderRes.json().catch(() => null);
 
       if (!orderRes.ok) {
-        if (orderJson?.code === "RAZORPAY_NOT_CONFIGURED") {
+        if (orderJson?.code === "CASHFREE_NOT_CONFIGURED") {
           setGatewayMode("demo_mode");
           setStep("confirm_demo");
           setCheckoutNotice({
             type: "info",
-            text: "Razorpay gateway credentials are not configured on this server. Switched safely to Demo Checkout mode.",
+            text: "Cashfree Sandbox credentials are not configured on this server yet. Switched safely to Demo Checkout mode.",
           });
           return;
         }
         setStep("select");
         setCheckoutNotice({
           type: "error",
-          text: orderJson?.error || "Could not create Razorpay test payment order.",
+          text: orderJson?.error || "Could not create Cashfree Sandbox payment order.",
         });
         return;
       }
 
-      const loaded = await loadRazorpayCheckoutScript();
-      const RazorpayCtor = (
-        window as unknown as { Razorpay?: RazorpayWindowConstructor }
-      ).Razorpay;
-
-      if (!loaded || !RazorpayCtor) {
+      if (!orderJson?.paymentSessionId) {
         setStep("select");
         setCheckoutNotice({
           type: "error",
-          text: "Could not load Razorpay Checkout SDK. Please check network connectivity and retry.",
+          text: "Server did not return a valid Cashfree paymentSessionId.",
         });
         return;
       }
 
-      const methodHint = mapMethodToRazorpayHint(selectedMethod);
-      setProcessingLabel(`Waiting for ${formatPaymentMethodLabel(selectedMethod)} completion in Razorpay...`);
+      setProcessingLabel(
+        `Loading Cashfree Sandbox Hosted Redirect Checkout (${formatPaymentMethodLabel(selectedMethod)})...`
+      );
+      const sdkLoaded = await loadCashfreeSdk();
+      const CashfreeFactory = (
+        window as unknown as { Cashfree?: CashfreeSdkFactory }
+      ).Cashfree;
 
-      const rzp = new RazorpayCtor({
-        key: orderJson.keyId,
-        amount: orderJson.amountPaise,
-        currency: orderJson.currency || "INR",
-        name: "Tripora",
-        description: `${orderJson.tripTitle || booking.trip_title} (${orderJson.bookingReference || booking.booking_reference})`,
-        order_id: orderJson.orderId,
-        prefill: {
-          ...(orderJson.prefill || {}),
-          method: methodHint,
-        },
-        notes: {
-          bookingId: booking.id,
-          bookingReference: booking.booking_reference,
-          selectedUiMethod: selectedMethod,
-        },
-        theme: { color: "#16B8B0" },
-        handler: async (response: RazorpaySuccessPayload) => {
-          setProcessingLabel("Verifying Razorpay cryptographic signature on server...");
-          setStep("processing");
-          try {
-            const verifyRes = await fetch("/api/payments/razorpay/verify", {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                ...(token ? { "x-booking-token": token } : {}),
-              },
-              body: JSON.stringify({
-                bookingId: booking.id,
-                razorpay_order_id: response.razorpay_order_id,
-                razorpay_payment_id: response.razorpay_payment_id,
-                razorpay_signature: response.razorpay_signature,
-                accessToken: token || undefined,
-              }),
-            });
-            const verifyJson = await verifyRes.json();
-            if (!verifyRes.ok) {
-              setStep("select");
-              setCheckoutNotice({
-                type: "error",
-                text: verifyJson?.error || "Server signature verification failed.",
-              });
-              return;
-            }
-            router.push(
-              `/bookings/${encodeURIComponent(booking.id)}/payment-success?orderId=${encodeURIComponent(
-                response.razorpay_order_id
-              )}&paymentId=${encodeURIComponent(
-                response.razorpay_payment_id
-              )}&method=${encodeURIComponent(selectedMethod)}${tokenAmp}`
-            );
-          } catch {
-            setStep("select");
-            setCheckoutNotice({
-              type: "error",
-              text: "Network error verifying payment signature. Please verify from booking status or retry.",
-            });
-          }
-        },
-        modal: {
-          ondismiss: async () => {
-            await fetch("/api/payments/razorpay/fail", {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                ...(token ? { "x-booking-token": token } : {}),
-              },
-              body: JSON.stringify({
-                bookingId: booking.id,
-                razorpay_order_id: orderJson.orderId,
-                outcome: "cancelled",
-                failureReason: "Customer closed Razorpay checkout before completing payment.",
-                accessToken: token || undefined,
-              }),
-            }).catch(() => null);
-            setStep("select");
-            setCheckoutNotice({
-              type: "pending",
-              text: "Checkout window was closed before completing payment. You can select any payment method and retry anytime.",
-            });
-          },
-        },
+      if (!sdkLoaded || !CashfreeFactory) {
+        setStep("select");
+        setCheckoutNotice({
+          type: "error",
+          text: "Could not load Cashfree Web SDK (sdk.cashfree.com). Please check network access and retry.",
+        });
+        return;
+      }
+
+      const cashfree = CashfreeFactory({ mode: "sandbox" });
+      const checkoutResult = await cashfree.checkout({
+        paymentSessionId: String(orderJson.paymentSessionId),
+        redirectTarget: "_self",
       });
 
-      rzp.on("payment.failed", async (failedEvent: RazorpayFailedEvent) => {
-        const reason =
-          failedEvent?.error?.description || "Payment was declined by the test payment gateway.";
-        await fetch("/api/payments/razorpay/fail", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(token ? { "x-booking-token": token } : {}),
-          },
-          body: JSON.stringify({
-            bookingId: booking.id,
-            razorpay_order_id: orderJson.orderId,
-            outcome: "failed",
-            failureCode: failedEvent?.error?.code,
-            failureReason: reason,
-            accessToken: token || undefined,
-          }),
-        }).catch(() => null);
-        router.push(
-          `/bookings/${encodeURIComponent(booking.id)}/payment-failed?orderId=${encodeURIComponent(
-            orderJson.orderId
-          )}&reason=${encodeURIComponent(reason)}${tokenAmp}`
-        );
-      });
-
-      rzp.open();
+      if (checkoutResult?.error) {
+        setStep("select");
+        setCheckoutNotice({
+          type: "error",
+          text:
+            checkoutResult.error.message ||
+            "Cashfree Sandbox checkout could not redirect. Please retry.",
+        });
+      }
     } catch {
       setStep("select");
       setCheckoutNotice({
         type: "error",
-        text: "Network error initializing Razorpay Test Checkout.",
+        text: "Network error initializing Cashfree Sandbox Checkout.",
       });
     }
   };
 
-  const handleContinueToPayment = () => {
+  const handleContinueToPayment = async () => {
     setCheckoutNotice(null);
     if (selectedMethod === "upi_id") {
       const clean = demoUpiId.trim();
@@ -531,8 +632,8 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
       }
     }
 
-    if (gatewayMode === "razorpay_test") {
-      void launchRazorpayCheckout();
+    if (gatewayMode === "cashfree_sandbox") {
+      void launchCashfreeSandboxCheckout();
       return;
     }
 
@@ -545,12 +646,15 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
     }
 
     setProcessingLabel(
-      `Initializing ${formatPaymentMethodLabel(selectedMethod)} Demo Checkout...`
+      `Creating Tripora Demo session for ${formatPaymentMethodLabel(selectedMethod)}...`
     );
     setStep("processing");
-    window.setTimeout(() => {
-      setStep("confirm_demo");
-    }, 350);
+    const created = await createDemoSession(selectedMethod);
+    if (!created) {
+      setStep("select");
+      return;
+    }
+    setStep("confirm_demo");
   };
 
   const handleSimulateOutcome = async (outcome: DemoPaymentOutcome) => {
@@ -593,9 +697,9 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
       if (outcome === "success") {
         router.push(
           `/bookings/${encodeURIComponent(booking.id)}/payment-success?mode=demo&orderId=${encodeURIComponent(
-            json.payment?.razorpay_order_id || ""
+            json.payment?.order_id || ""
           )}&paymentId=${encodeURIComponent(
-            json.payment?.razorpay_payment_id || ""
+            json.payment?.payment_id || ""
           )}&method=${encodeURIComponent(selectedMethod)}${tokenAmp}`
         );
         return;
@@ -605,14 +709,14 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
         setStep("select");
         setCheckoutNotice({
           type: "pending",
-          text: `DEMO MODE: ${formatPaymentMethodLabel(selectedMethod)} attempt recorded as Pending (Ref: ${json.payment?.razorpay_order_id}). No real funds were moved — you can retry or simulate completion anytime.`,
+          text: `DEMO MODE: ${formatPaymentMethodLabel(selectedMethod)} attempt recorded as Pending (Ref: ${json.payment?.order_id}). No real funds were moved — you can retry or simulate completion anytime.`,
         });
         return;
       }
 
       router.push(
         `/bookings/${encodeURIComponent(booking.id)}/payment-failed?mode=demo&outcome=failed&orderId=${encodeURIComponent(
-          json.payment?.razorpay_order_id || ""
+          json.payment?.order_id || ""
         )}&reason=${encodeURIComponent(
           `DEMO MODE: Simulated ${formatPaymentMethodLabel(selectedMethod)} payment declined for demonstration.`
         )}${tokenAmp}`
@@ -742,19 +846,19 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
         <div
           data-testid="demo-mode-banner"
           className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-[11px] font-mono ${
-            gatewayMode === "razorpay_test"
+            gatewayMode === "cashfree_sandbox"
               ? "bg-emerald-500/15 border-emerald-400/50 text-emerald-200"
               : "bg-[#16B8B0]/15 border-[#16B8B0]/50 text-[#7EEAE4]"
           }`}
         >
           <span
             className={`w-2 h-2 rounded-full animate-pulse ${
-              gatewayMode === "razorpay_test" ? "bg-emerald-400" : "bg-[#16B8B0]"
+              gatewayMode === "cashfree_sandbox" ? "bg-emerald-400" : "bg-[#16B8B0]"
             }`}
           />
           <span>
-            {gatewayMode === "razorpay_test"
-              ? "RAZORPAY TEST MODE • SERVER-VERIFIED CHECKOUT"
+            {gatewayMode === "cashfree_sandbox"
+              ? "CASHFREE SANDBOX • TEST MODE (NO REAL MONEY CHARGED)"
               : "DEMO MODE • STUDENT PROJECT SIMULATION (NO REAL MONEY TRANSFERRED)"}
           </span>
         </div>
@@ -837,7 +941,12 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
                     type="button"
                     data-testid="checkout-plan-full"
                     disabled={step !== "select"}
-                    onClick={() => setSelectedPlan("full")}
+                    onClick={() => {
+                      setSelectedPlan("full");
+                      if (selectedMethod === "upi_qr" && gatewayMode === "demo_mode") {
+                        void createDemoSession("upi_qr", "full");
+                      }
+                    }}
                     className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
                       selectedPlan === "full"
                         ? "bg-[#FF9FC7]/18 border-[#FF9FC7] shadow-[0_0_24px_rgba(255,159,199,0.2)]"
@@ -861,7 +970,12 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
                     type="button"
                     data-testid="checkout-plan-advance"
                     disabled={step !== "select"}
-                    onClick={() => setSelectedPlan("advance")}
+                    onClick={() => {
+                      setSelectedPlan("advance");
+                      if (selectedMethod === "upi_qr" && gatewayMode === "demo_mode") {
+                        void createDemoSession("upi_qr", "advance");
+                      }
+                    }}
                     className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
                       selectedPlan === "advance"
                         ? "bg-[#16B8B0]/18 border-[#16B8B0] shadow-[0_0_24px_rgba(22,184,176,0.2)]"
@@ -886,19 +1000,32 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
             </section>
 
             {/* Feedback Banner */}
-            {checkoutNotice && (
+            {(checkoutNotice || pendingTxnParam) && (
               <div
                 role="alert"
                 data-testid="checkout-notice-banner"
-                className={`p-4 rounded-2xl border text-xs font-mono leading-relaxed ${
-                  checkoutNotice.type === "error"
+                className={`p-4 rounded-2xl border text-xs font-mono leading-relaxed flex flex-wrap items-center justify-between gap-3 ${
+                  checkoutNotice?.type === "error"
                     ? "bg-rose-500/20 border-rose-400/50 text-rose-100"
-                    : checkoutNotice.type === "pending"
+                    : checkoutNotice?.type === "pending" || pendingTxnParam
                       ? "bg-amber-500/20 border-amber-300/50 text-amber-100"
                       : "bg-[#16B8B0]/15 border-[#16B8B0]/45 text-[#7EEAE4]"
                 }`}
               >
-                {checkoutNotice.text}
+                <span>
+                  {checkoutNotice?.text ||
+                    `DEMO MODE: Transaction ${pendingTxnParam} is currently PENDING confirmation. Check status again or retry another payment method anytime.`}
+                </span>
+                {pendingTxnParam && (
+                  <button
+                    type="button"
+                    onClick={() => void pollDemoSessionStatus(pendingTxnParam, true)}
+                    disabled={checkingQrStatus}
+                    className="px-3 py-1.5 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-300/50 text-[11px] font-mono uppercase text-amber-100 cursor-pointer flex-shrink-0"
+                  >
+                    {checkingQrStatus ? "Checking..." : "Check Status Again"}
+                  </button>
+                )}
               </div>
             )}
 
@@ -910,16 +1037,16 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
               >
                 <div>
                   <span className="text-[10px] font-mono uppercase tracking-widest text-[#FF9FC7]">
-                    {gatewayMode === "razorpay_test"
-                      ? "STEP 2 • SELECT PAYMENT METHOD (RAZORPAY TEST GATEWAY)"
+                    {gatewayMode === "cashfree_sandbox"
+                      ? "STEP 2 • SELECT PAYMENT METHOD (CASHFREE SANDBOX TEST MODE)"
                       : "STEP 2 • SELECT PAYMENT METHOD (DEMO CHECKOUT)"}
                   </span>
                   <h2 className="font-display font-bold text-2xl text-[#FFFDFE] mt-0.5">
                     Choose How You Would Like to Pay
                   </h2>
                   <p className="text-xs text-[#E8CBD8]/80 mt-1">
-                    {gatewayMode === "razorpay_test"
-                      ? "Choose UPI, Credit/Debit Card, or Net Banking to launch server-verified Razorpay Test Checkout."
+                    {gatewayMode === "cashfree_sandbox"
+                      ? "Choose UPI, Credit/Debit Card, or Net Banking to launch Cashfree Sandbox Hosted Redirect Checkout."
                       : "Select UPI, Card, or Net Banking for clearly labelled Demo Checkout simulation. Never enter real sensitive credentials."}
                   </p>
                 </div>
@@ -946,6 +1073,17 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
                           onClick={() => {
                             setSelectedMethod(opt.id);
                             setCheckoutNotice(null);
+                            if (opt.id === "upi_qr" && gatewayMode === "demo_mode") {
+                              const currentPlan = getAttemptPlan();
+                              const stale =
+                                !demoQrSession ||
+                                demoQrSession.methodId !== "upi_qr" ||
+                                demoQrSession.paymentPlan !== currentPlan ||
+                                qrRemainingSec <= 0;
+                              if (stale) {
+                                void createDemoSession("upi_qr");
+                              }
+                            }
                           }}
                           className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex items-start gap-3 ${
                             active
@@ -1023,50 +1161,103 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
                     </div>
                   )}
 
-                  {/* Dynamic Demo QR Preview */}
+                  {/* Dynamic Demo QR Simulator Panel */}
                   {selectedMethod === "upi_qr" && (
                     <div
                       data-testid="panel-upi-qr"
-                      className="p-5 rounded-2xl bg-black/45 border border-[#16B8B0]/40 flex flex-col sm:flex-row items-center gap-5 animate-in fade-in duration-200"
+                      className="p-5 rounded-2xl bg-black/50 border border-[#16B8B0]/45 space-y-4 animate-in fade-in duration-200"
                     >
-                      <div className="p-3 rounded-2xl bg-white text-[#140D17] flex-shrink-0 shadow-lg">
-                        {/* Clean Simulated Non-Scannable Placeholder QR Graphic */}
-                        <svg
-                          className="w-28 h-28"
-                          viewBox="0 0 100 100"
-                          aria-label="Simulated Demo QR Code"
-                        >
-                          <rect width="100" height="100" fill="#FFFFFF" />
-                          <rect x="6" y="6" width="26" height="26" fill="none" stroke="#321D3F" strokeWidth="6" />
-                          <rect x="14" y="14" width="10" height="10" fill="#16B8B0" />
-                          <rect x="68" y="6" width="26" height="26" fill="none" stroke="#321D3F" strokeWidth="6" />
-                          <rect x="76" y="14" width="10" height="10" fill="#F28CA8" />
-                          <rect x="6" y="68" width="26" height="26" fill="none" stroke="#321D3F" strokeWidth="6" />
-                          <rect x="14" y="76" width="10" height="10" fill="#321D3F" />
-                          <rect x="42" y="10" width="8" height="8" fill="#321D3F" />
-                          <rect x="52" y="20" width="8" height="14" fill="#321D3F" />
-                          <rect x="38" y="38" width="24" height="24" rx="4" fill="#321D3F" />
-                          <text x="50" y="53" textAnchor="middle" fill="#FFFFFF" fontSize="8" fontWeight="bold">
-                            DEMO
-                          </text>
-                          <rect x="10" y="44" width="14" height="8" fill="#321D3F" />
-                          <rect x="42" y="72" width="12" height="12" fill="#16B8B0" />
-                          <rect x="62" y="70" width="10" height="20" fill="#321D3F" />
-                          <rect x="78" y="76" width="14" height="14" fill="#F28CA8" />
-                          <rect x="70" y="44" width="20" height="10" fill="#321D3F" />
-                        </svg>
-                      </div>
-                      <div className="space-y-1.5 text-center sm:text-left">
-                        <span className="text-[10px] font-mono uppercase tracking-widest text-[#7EEAE4] block">
-                          SIMULATED QR PREVIEW (NON-SCANNABLE)
-                        </span>
-                        <h3 className="font-display font-bold text-base text-[#FFFDFE]">
-                          Tripora Demo UPI QR • {formatINR(activeBreakdown.amountPayableNow)}
-                        </h3>
-                        <p className="text-xs text-[#E8CBD8]/80 leading-relaxed">
-                          Click <strong>Continue to Payment</strong> below to simulate approving or declining this QR payment cleanly in Demo Mode.
-                        </p>
-                      </div>
+                      {qrLoading && !demoQrSession ? (
+                        <div className="py-6 text-center text-xs font-mono text-[#7EEAE4]">
+                          Generating unique Tripora Simulator QR code...
+                        </div>
+                      ) : demoQrSession ? (
+                        <div className="flex flex-col sm:flex-row items-center gap-5">
+                          <div className="p-3 rounded-2xl bg-white flex-shrink-0 shadow-xl">
+                            <Image
+                              src={demoQrSession.qrDataUrl}
+                              alt="Tripora Demo Payment Simulator QR Code"
+                              width={156}
+                              height={156}
+                              unoptimized
+                              className="w-36 h-36 rounded-lg"
+                              data-testid="demo-qr-image"
+                            />
+                          </div>
+                          <div className="space-y-2 text-center sm:text-left min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                              <span className="px-2.5 py-0.5 rounded-full bg-[#16B8B0]/20 border border-[#16B8B0]/50 text-[10px] font-mono uppercase text-[#7EEAE4]">
+                                DEMO QR • SCAN TO SIMULATE
+                              </span>
+                              <span
+                                data-testid="checkout-qr-timer"
+                                className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono border ${
+                                  qrRemainingSec <= 0
+                                    ? "bg-rose-500/20 border-rose-400/50 text-rose-200"
+                                    : "bg-white/10 border-white/20 text-[#FFD1E3]"
+                                }`}
+                              >
+                                {qrRemainingSec > 0
+                                  ? `Expires ${String(Math.floor(qrRemainingSec / 60)).padStart(2, "0")}:${String(qrRemainingSec % 60).padStart(2, "0")}`
+                                  : "Session Expired"}
+                              </span>
+                            </div>
+                            <h3 className="font-display font-bold text-base text-[#FFFDFE]">
+                              Payable Now: {formatINR(demoQrSession.amountInr)}
+                            </h3>
+                            <p className="text-[11px] font-mono text-[#E8CBD8]/80 truncate">
+                              Ref: {demoQrSession.txnid}
+                            </p>
+                            <p className="text-xs text-[#E8CBD8]/85 leading-relaxed">
+                              Scan this QR on a second phone to open the <strong>Tripora Payment Simulator</strong> (OTP <code className="text-[#7EEAE4]">666999</code>). This page updates automatically.
+                            </p>
+                            {qrRemainingSec > 0 ? (
+                              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
+                                <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-[#7EEAE4]">
+                                  <span className="w-2 h-2 rounded-full bg-[#16B8B0] animate-ping" />
+                                  Waiting for simulator submission...
+                                </span>
+                                <Link
+                                  href={`${demoQrSession.simulatorPath}&returnTo=checkout`}
+                                  data-testid="open-simulator-from-qr"
+                                  className="px-3 py-1.5 rounded-full bg-[#FF9FC7]/20 hover:bg-[#FF9FC7]/35 border border-[#FF9FC7]/50 text-[11px] font-mono uppercase text-[#FFFDFE]"
+                                >
+                                  Open Simulator Here →
+                                </Link>
+                                <button
+                                  type="button"
+                                  onClick={() => void pollDemoSessionStatus(demoQrSession.txnid, true)}
+                                  disabled={checkingQrStatus}
+                                  className="px-3 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-[11px] font-mono uppercase text-[#E8CBD8] cursor-pointer"
+                                >
+                                  {checkingQrStatus ? "Checking..." : "Check Status"}
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void createDemoSession("upi_qr")}
+                                className="btn-tripora-cta !py-2 !px-4 !text-[11px] cursor-pointer"
+                              >
+                                Generate Fresh Demo QR →
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="text-center py-4 space-y-2">
+                          <p className="text-xs text-[#E8CBD8]">
+                            Generate a unique scannable QR code for the Tripora Payment Simulator.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => void createDemoSession("upi_qr")}
+                            className="btn-tripora-cta !py-2.5 !px-5 !text-xs cursor-pointer"
+                          >
+                            Generate Scannable Demo QR →
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1173,49 +1364,108 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
                   )}
                 </div>
 
-                {/* GROUP 3: NET BANKING */}
+                {/* GROUP 3: OTHER METHODS — NET BANKING & WALLETS (SIMULATED DEMO) */}
                 <div className="space-y-3 pt-2 border-t border-white/10">
                   <div className="flex items-center gap-2">
                     <span className="px-2.5 py-0.5 rounded-md bg-purple-500/25 border border-purple-300/40 text-[10px] font-mono uppercase text-purple-200">
-                      NET BANKING
+                      OTHER METHODS (DEMO)
                     </span>
                     <span className="text-xs font-medium text-[#E8CBD8]">
-                      Bank Selection Interface (Simulated — No Bank Credentials Collected)
+                      Net Banking &amp; Wallets (Simulated — No Passwords or OTP Collected)
                     </span>
                   </div>
 
-                  <button
-                    type="button"
-                    data-testid="method-net_banking"
-                    onClick={() => {
-                      setSelectedMethod("net_banking");
-                      setCheckoutNotice(null);
-                    }}
-                    className={`w-full p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between gap-3 ${
-                      selectedMethod === "net_banking"
-                        ? "bg-gradient-to-br from-[#59416F]/45 to-[#16B8B0]/25 border-[#16B8B0] shadow-[0_10px_25px_rgba(22,184,176,0.18)]"
-                        : "bg-white/[0.03] border-white/12 hover:border-white/30"
-                    }`}
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center text-[#7EEAE4] flex-shrink-0">
-                        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M3 21h18M3 10h18M5 6l7-3 7 3M4 10v11m4-11v11m4-11v11m4-11v11m4-11v11" />
-                        </svg>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      data-testid="method-net_banking"
+                      onClick={() => {
+                        setSelectedMethod("net_banking");
+                        setCheckoutNotice(null);
+                      }}
+                      className={`w-full p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                        selectedMethod === "net_banking"
+                          ? "bg-gradient-to-br from-[#59416F]/45 to-[#16B8B0]/25 border-[#16B8B0] shadow-[0_10px_25px_rgba(22,184,176,0.18)]"
+                          : "bg-white/[0.03] border-white/12 hover:border-white/30"
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center text-[#7EEAE4] flex-shrink-0">
+                          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M3 21h18M3 10h18M5 6l7-3 7 3M4 10v11m4-11v11m4-11v11m4-11v11m4-11v11" />
+                          </svg>
+                        </div>
+                        <div>
+                          <span className="font-semibold text-sm text-[#FFFDFE] block">
+                            Net Banking (Demo)
+                          </span>
+                          <span className="text-[11px] text-[#E8CBD8]/75 block">
+                            Simulated Indian banks
+                          </span>
+                        </div>
                       </div>
-                      <div>
-                        <span className="font-semibold text-sm text-[#FFFDFE] block">
-                          Net Banking — Indian Banks
-                        </span>
-                        <span className="text-[11px] text-[#E8CBD8]/75 block">
-                          Choose your bank to preview simulated bank confirmation
-                        </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="method-wallet"
+                      onClick={() => {
+                        setSelectedMethod("wallet");
+                        setCheckoutNotice(null);
+                      }}
+                      className={`w-full p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                        selectedMethod === "wallet"
+                          ? "bg-gradient-to-br from-[#FF9FC7]/25 to-[#59416F]/35 border-[#FF9FC7] shadow-[0_10px_25px_rgba(255,159,199,0.18)]"
+                          : "bg-white/[0.03] border-white/12 hover:border-white/30"
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center text-[#FFD1E3] flex-shrink-0">
+                          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M3 7a2 2 0 012-2h14a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V7zm14 4h4" />
+                          </svg>
+                        </div>
+                        <div>
+                          <span className="font-semibold text-sm text-[#FFFDFE] block">
+                            Wallets (Demo)
+                          </span>
+                          <span className="text-[11px] text-[#E8CBD8]/75 block">
+                            Amazon Pay, PhonePe, Paytm, Mobikwik
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+
+                  {selectedMethod === "wallet" && (
+                    <div
+                      data-testid="panel-demo-wallet"
+                      className="p-4 rounded-2xl bg-black/40 border border-[#FF9FC7]/35 space-y-2.5 animate-in fade-in duration-200"
+                    >
+                      <span className="block text-[10px] font-mono uppercase tracking-wider text-[#FF9FC7]">
+                        Choose Simulated Wallet (DEMO)
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {DEMO_WALLETS.map((w) => {
+                          const picked = selectedWallet === w;
+                          return (
+                            <button
+                              key={w}
+                              type="button"
+                              onClick={() => setSelectedWallet(w)}
+                              className={`px-3 py-2.5 rounded-xl border text-xs font-semibold text-left transition-all cursor-pointer ${
+                                picked
+                                  ? "bg-[#FF9FC7]/20 border-[#FF9FC7] text-[#FFFDFE]"
+                                  : "bg-white/[0.04] border-white/15 text-[#E8CBD8] hover:border-white/30"
+                              }`}
+                            >
+                              {w}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
-                    <span className="text-[11px] font-mono text-[#7EEAE4]">
-                      {selectedMethod === "net_banking" ? "SELECTED" : "SELECT"}
-                    </span>
-                  </button>
+                  )}
 
                   {selectedMethod === "net_banking" && (
                     <div
@@ -1351,13 +1601,55 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
                   </div>
                 </div>
 
-                <div className="p-4 rounded-2xl bg-black/40 border border-white/10 text-xs text-[#E8CBD8]/90 leading-relaxed space-y-1.5">
-                  <p>
-                    • <strong>Safe Student Demonstration Mode:</strong> This simulated checkout does not connect to any real bank, UPI PSP, or live card network, and no money is debited.
-                  </p>
-                  <p>
-                    • Choose an outcome below to test how Tripora records <strong>Paid / Partially Paid</strong>, <strong>Pending</strong>, or <strong>Failed</strong> reservation states:
-                  </p>
+                <div className="p-5 rounded-2xl bg-black/45 border border-white/10 space-y-4">
+                  {demoQrSession && (
+                    <div className="flex flex-col sm:flex-row items-center gap-5 pb-4 border-b border-white/10">
+                      <div className="p-2.5 rounded-2xl bg-white flex-shrink-0 shadow-lg">
+                        <Image
+                          src={demoQrSession.qrDataUrl}
+                          alt="Tripora Demo Payment Simulator QR Code"
+                          width={140}
+                          height={140}
+                          unoptimized
+                          className="w-32 h-32 rounded-lg"
+                          data-testid="confirm-demo-qr-image"
+                        />
+                      </div>
+                      <div className="space-y-2 text-center sm:text-left min-w-0 flex-1">
+                        <span className="text-[10px] font-mono uppercase tracking-widest text-[#7EEAE4] block">
+                          DEMO SIMULATOR SESSION • {demoQrSession.txnid}
+                        </span>
+                        <p className="text-xs text-[#E8CBD8]/90 leading-relaxed">
+                          Scan this QR on a second phone OR open the <strong>Tripora Payment Simulator</strong> on this screen and enter demo OTP <code className="text-[#7EEAE4]">666999</code>.
+                        </p>
+                        <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
+                          <Link
+                            href={`${demoQrSession.simulatorPath}&returnTo=checkout`}
+                            data-testid="launch-tripora-simulator-btn"
+                            className="btn-tripora-cta !py-2.5 !px-5 !text-xs"
+                          >
+                            Launch Tripora Payment Simulator (OTP 666999) →
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => void pollDemoSessionStatus(demoQrSession.txnid, true)}
+                            disabled={checkingQrStatus}
+                            className="px-4 py-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-[11px] font-mono uppercase text-[#E8CBD8] cursor-pointer"
+                          >
+                            {checkingQrStatus ? "Checking..." : "Check Status Again"}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                  <div className="text-xs text-[#E8CBD8]/90 leading-relaxed space-y-1">
+                    <p>
+                      • <strong>Safe Student Demonstration Mode:</strong> No real bank, UPI PSP, or card network is charged.
+                    </p>
+                    <p>
+                      • You can complete the full OTP <strong>666999</strong> flow in the simulator above, or trigger an instant test outcome below:
+                    </p>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1488,7 +1780,7 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
                 <span className="text-[#E8CBD8]/75">Selected Method</span>
                 <span className="font-mono text-[#FFD1E3]">
                   {formatPaymentMethodLabel(selectedMethod)}{" "}
-                  {gatewayMode === "razorpay_test" ? "(Razorpay Test)" : "(Demo)"}
+                  {gatewayMode === "cashfree_sandbox" ? "(Cashfree Sandbox TEST)" : "(Demo)"}
                 </span>
               </div>
               <div className="flex justify-between gap-2">

@@ -22,12 +22,13 @@ function isProtectedCustomerPath(pathname: string): boolean {
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
-  // Never intercept Next internals, APIs, static media/images, OAuth callback, or owner portal
+  // Never intercept Next internals, APIs, static media/images, OAuth callback, mobile simulator, or owner portal
   if (
     pathname.startsWith("/_next") ||
     pathname.startsWith("/api") ||
     pathname.startsWith("/owner") ||
     pathname.startsWith("/auth/callback") ||
+    pathname.startsWith("/demo-simulator") ||
     pathname.startsWith("/images") ||
     pathname.startsWith("/destinations") ||
     pathname === "/favicon.ico" ||

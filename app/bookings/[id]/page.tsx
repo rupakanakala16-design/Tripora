@@ -4,6 +4,7 @@ import React, { Suspense, use, useCallback, useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { fetchAuthorizedBookingClient } from "@/lib/booking-checkout-client";
 import {
   formatBookingStatusLabel,
   formatINR,
@@ -11,7 +12,7 @@ import {
   type BookingRecord,
 } from "@/lib/booking-types";
 import BookingHeader from "../../components/BookingHeader";
-import RazorpayPaymentPanel from "../../components/RazorpayPaymentPanel";
+import CashfreePaymentPanel from "../../components/CashfreePaymentPanel";
 
 function BookingDetailContent({ bookingId }: { bookingId: string }) {
   const searchParams = useSearchParams();
@@ -43,25 +44,21 @@ function BookingDetailContent({ bookingId }: { bookingId: string }) {
   const fetchBooking = useCallback(
     async (explicitToken?: string) => {
       const token = explicitToken ?? resolveToken();
-      const query = token ? `?token=${encodeURIComponent(token)}` : "";
 
       try {
-        const res = await fetch(`/api/bookings/${encodeURIComponent(bookingId)}${query}`, {
-          cache: "no-store",
-        });
-        const json = await res.json();
-        if (res.status === 401 || res.status === 403) {
+        const result = await fetchAuthorizedBookingClient(bookingId, token);
+        if (result.status === 401 || result.status === 403) {
           setAccessDenied(true);
           setErrorMsg(null);
           return;
         }
-        if (!res.ok) {
-          setErrorMsg(json.error || "Booking not found.");
+        if (!result.ok || !result.booking) {
+          setErrorMsg(result.error || "Booking not found.");
           return;
         }
         setAccessDenied(false);
         setErrorMsg(null);
-        setBooking(json.booking as BookingRecord);
+        setBooking(result.booking);
       } catch {
         setErrorMsg("Unable to fetch booking details right now.");
       } finally {
@@ -277,8 +274,8 @@ function BookingDetailContent({ bookingId }: { bookingId: string }) {
             </div>
           </section>
 
-          {/* Unified Razorpay Test Mode Payment Section */}
-          <RazorpayPaymentPanel
+          {/* Unified Cashfree Sandbox (TEST MODE) Payment Section */}
+          <CashfreePaymentPanel
             booking={booking}
             accessToken={resolveToken()}
             onBookingUpdated={setBooking}

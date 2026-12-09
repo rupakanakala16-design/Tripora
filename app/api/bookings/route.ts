@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createUnifiedBooking, listBookingsForVisitor } from "@/lib/booking-store";
+import {
+  createUnifiedBooking,
+  getAuthorizedBookingById,
+  listBookingsForVisitor,
+} from "@/lib/booking-store";
 import { resolveAuthenticatedVisitor } from "@/lib/customer-auth";
 
 export async function GET(request: NextRequest) {
@@ -12,7 +16,40 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const { bookings, storage } = await listBookingsForVisitor(auth.visitorId);
+    const { searchParams } = new URL(request.url);
+    const singleBookingId = (
+      searchParams.get("bookingId") ||
+      searchParams.get("id") ||
+      ""
+    ).trim();
+
+    if (singleBookingId) {
+      const accessToken =
+        searchParams.get("token") ||
+        request.headers.get("x-booking-token") ||
+        null;
+      const singleResult = await getAuthorizedBookingById({
+        bookingId: singleBookingId,
+        visitorId: auth.visitorId,
+        userId: auth.session.authSource === "supabase" ? auth.session.userId : null,
+        accessToken,
+      });
+      if (!singleResult.ok) {
+        return NextResponse.json(
+          { error: singleResult.error },
+          { status: singleResult.status }
+        );
+      }
+      return NextResponse.json(
+        { booking: singleResult.booking, storage: singleResult.storage },
+        { status: 200 }
+      );
+    }
+
+    const { bookings, storage } = await listBookingsForVisitor(
+      auth.visitorId,
+      auth.session.authSource === "supabase" ? auth.session.userId : null
+    );
     return NextResponse.json(
       { bookings, storage, authenticatedGuestSession: true },
       { status: 200 }
@@ -63,7 +100,7 @@ export async function POST(request: NextRequest) {
     const result = await createUnifiedBooking({
       bookingType,
       visitorId: auth.visitorId,
-      userId: auth.session.userId,
+      userId: auth.session.authSource === "supabase" ? auth.session.userId : null,
       idempotencyKey: typeof body.idempotencyKey === "string" ? body.idempotencyKey : "",
       primaryContact: body.primaryContact,
       travellerCount: body.travellerCount,

@@ -53,6 +53,7 @@ import {
   listDestinations,
 } from "./data-service";
 import { defaultItineraryGenerator } from "./itinerary";
+import { INITIAL_DESTINATIONS } from "./destinations";
 import {
   createSeedCustomRequestsAndQuotes,
   createSeedPackages,
@@ -63,13 +64,21 @@ import {
   supabaseRest,
 } from "./supabase";
 import {
-  createRazorpayTestOrder,
-  fetchRazorpayTestOrderStatus,
-  getRazorpayTestCredentials,
-  getRazorpayWebhookSecret,
-  verifyRazorpayPaymentSignature,
-  verifyRazorpayWebhookSignature,
-} from "./razorpay";
+  DEMO_GATEWAY_OTP,
+  DEMO_SESSION_TTL_MS,
+  generateDemoPaymentReceiptRef,
+  generateDemoTransactionRef,
+  signDemoSimulatorToken,
+  verifyDemoSimulatorToken,
+} from "./demo-gateway";
+import {
+  createCashfreeSandboxOrder,
+  fetchCashfreeSandboxOrder,
+  fetchCashfreeSandboxOrderPayments,
+  generateCashfreeOrderId,
+  getCashfreeSandboxCredentials,
+  verifyCashfreeWebhookSignature,
+} from "./cashfree";
 
 interface StoredBookingInternal extends BookingRecord {
   access_token_hash: string;
@@ -82,15 +91,13 @@ interface StoredBookingInternal extends BookingRecord {
   history?: BookingEvent[];
 }
 
-interface RazorpayWebhookEventRecord {
+interface CashfreeWebhookEventRecord {
   id: string;
   event_key: string;
-  event_type: string;
-  razorpay_order_id?: string | null;
-  razorpay_payment_id?: string | null;
+  order_id?: string | null;
+  payment_id?: string | null;
   booking_id?: string | null;
-  payload_hash: string;
-  processing_status: "processed" | "ignored" | "failed";
+  status: string;
   created_at: string;
 }
 
@@ -101,7 +108,7 @@ interface LocalBookingStoreData {
   quotations: TripQuotation[];
   bookings: StoredBookingInternal[];
   payments?: PaymentTransactionRecord[];
-  webhookEvents?: RazorpayWebhookEventRecord[];
+  webhookEvents?: CashfreeWebhookEventRecord[];
 }
 
 const LOCAL_STORE_PATH = path.join(os.tmpdir(), "tripora-booking-store-v1.json");
@@ -260,6 +267,77 @@ interface DbDepartureRow {
   is_available: boolean;
 }
 
+interface DbPaymentRow {
+  id: string;
+  booking_id: string;
+  booking_reference: string;
+  provider: string;
+  payment_method?: string | null;
+  is_demo?: boolean;
+  payment_plan?: PaymentAttemptPlan;
+  // Existing Supabase columns store Cashfree order_id/cf_payment_id (plus historical records without dropping schema)
+  razorpay_order_id: string;
+  razorpay_payment_id?: string | null;
+  amount_paise: number;
+  amount_inr: number | string;
+  currency: "INR";
+  status: PaymentAttemptStatus;
+  signature_verified: boolean;
+  failure_code?: string | null;
+  failure_reason?: string | null;
+  paid_at?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+function mapDbPaymentToRecord(row: DbPaymentRow): PaymentTransactionRecord {
+  return {
+    id: row.id,
+    booking_id: row.booking_id,
+    booking_reference: row.booking_reference,
+    provider: row.provider,
+    payment_method: row.payment_method ?? null,
+    is_demo: Boolean(row.is_demo),
+    payment_plan: row.payment_plan,
+    order_id: row.razorpay_order_id,
+    payment_id: row.razorpay_payment_id ?? null,
+    amount_paise: Number(row.amount_paise) || 0,
+    amount_inr: Math.round(Number(row.amount_inr) || 0),
+    currency: row.currency || "INR",
+    status: row.status,
+    payment_verified: Boolean(row.signature_verified),
+    failure_code: row.failure_code ?? null,
+    failure_reason: row.failure_reason ?? null,
+    paid_at: row.paid_at ?? null,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function paymentRecordToDbRow(record: PaymentTransactionRecord): DbPaymentRow {
+  return {
+    id: record.id,
+    booking_id: record.booking_id,
+    booking_reference: record.booking_reference,
+    provider: record.provider,
+    payment_method: record.payment_method ?? null,
+    is_demo: Boolean(record.is_demo),
+    payment_plan: record.payment_plan || "full",
+    razorpay_order_id: record.order_id,
+    razorpay_payment_id: record.payment_id ?? null,
+    amount_paise: record.amount_paise,
+    amount_inr: record.amount_inr,
+    currency: record.currency,
+    status: record.status,
+    signature_verified: record.payment_verified,
+    failure_code: record.failure_code ?? null,
+    failure_reason: record.failure_reason ?? null,
+    paid_at: record.paid_at ?? null,
+    created_at: record.created_at,
+    updated_at: record.updated_at,
+  };
+}
+
 interface DbBookingRow {
   id: string;
   booking_reference: string;
@@ -366,9 +444,9 @@ function mapDbBookingToRecord(
     amount_paid: amountPaid,
     remaining_balance: remainingBalance,
     payment_provider: row.payment_provider ?? null,
-    razorpay_order_id: row.razorpay_order_id ?? null,
-    razorpay_payment_id: row.razorpay_payment_id ?? null,
-    razorpay_signature_verified: Boolean(row.razorpay_signature_verified),
+    gateway_order_id: row.razorpay_order_id ?? null,
+    gateway_payment_id: row.razorpay_payment_id ?? null,
+    payment_verified: Boolean(row.razorpay_signature_verified),
     paid_at: row.paid_at ?? null,
     payment_failure_reason: row.payment_failure_reason ?? null,
     payments,
@@ -380,6 +458,116 @@ function mapDbBookingToRecord(
 // ============================================================================
 // PUBLIC & OWNER CATALOG QUERIES (Fixed Travel Packages)
 // ============================================================================
+async function ensureSeedPackagesInSupabase(): Promise<boolean> {
+  if (!isSupabaseWriteConfigured()) return false;
+  try {
+    // 1. Ensure destination foreign keys exist cleanly
+    const destRows = INITIAL_DESTINATIONS.map((d) => ({
+      id: d.id,
+      name: d.name,
+      region: d.region,
+      description: d.description,
+      coordinates: d.coordinates,
+      elevation: d.elevation,
+      season: d.season,
+      image_url: d.image_url,
+      location: d.location || d.region,
+      highlight: d.highlight || "",
+      category: d.category || "Destination",
+      attractions: d.attractions || [],
+      is_published: d.is_published ?? true,
+      is_visible: d.is_visible ?? true,
+    }));
+    await supabaseRest("destinations?on_conflict=id", {
+      method: "POST",
+      requireWriteKey: true,
+      prefer: "resolution=ignore-duplicates",
+      body: destRows,
+    });
+
+    // 2. Seed published travel packages idempotently by slug
+    const seeds = createSeedPackages();
+    const pkgBodies = seeds.map((p) => ({
+      id: p.id,
+      slug: p.slug,
+      destination_id: p.destination_id,
+      title: p.title,
+      subtitle: p.subtitle,
+      summary: p.summary,
+      duration_days: p.duration_days,
+      duration_nights: p.duration_nights,
+      price_per_person: p.price_per_person,
+      currency: "INR",
+      max_guests_per_booking: p.max_guests_per_booking,
+      tax_rate_percent: p.tax_rate_percent,
+      group_discount_threshold: p.group_discount_threshold,
+      group_discount_percent: p.group_discount_percent,
+      image_url: p.image_url,
+      gallery_images: p.gallery_images,
+      accommodation_details: p.accommodation_details || "",
+      transportation_details: p.transportation_details || "",
+      cancellation_policy: p.cancellation_policy || "",
+      inclusions: p.inclusions,
+      exclusions: p.exclusions,
+      itinerary: p.itinerary,
+      optional_addons: p.optional_addons,
+      publish_status: p.publish_status || "published",
+      is_active: p.is_active,
+    }));
+
+    const insertedPkgs = await supabaseRest<Array<{ id: string; slug: string }>>(
+      "travel_packages?on_conflict=slug",
+      {
+        method: "POST",
+        requireWriteKey: true,
+        prefer: "resolution=ignore-duplicates,return=representation",
+        body: pkgBodies,
+      }
+    );
+    if (!insertedPkgs.ok) return false;
+
+    const allPkgs = await supabaseRest<Array<{ id: string; slug: string }>>(
+      "travel_packages?select=id,slug",
+      { requireWriteKey: true }
+    );
+    const idBySlug = new Map((allPkgs.data || []).map((r) => [r.slug, r.id]));
+
+    const depBodies: Array<{
+      package_id: string;
+      departure_date: string;
+      return_date: string;
+      total_slots: number;
+      booked_slots: number;
+      is_available: boolean;
+    }> = [];
+    for (const p of seeds) {
+      const realPkgId = idBySlug.get(p.slug);
+      if (!realPkgId) continue;
+      for (const dep of p.departures) {
+        depBodies.push({
+          package_id: realPkgId,
+          departure_date: dep.departure_date,
+          return_date: dep.return_date,
+          total_slots: dep.total_slots,
+          booked_slots: dep.booked_slots,
+          is_available: dep.is_available,
+        });
+      }
+    }
+    if (depBodies.length > 0) {
+      await supabaseRest("package_departures?on_conflict=package_id,departure_date", {
+        method: "POST",
+        requireWriteKey: true,
+        prefer: "resolution=ignore-duplicates",
+        body: depBodies,
+      });
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function listTravelPackages(
   destinationFilter = "",
   options: { includeUnpublished?: boolean } = {}
@@ -395,13 +583,30 @@ export async function listTravelPackages(
       ? "travel_packages?select=*&order=created_at.asc"
       : "travel_packages?is_active=eq.true&publish_status=eq.published&select=*&order=created_at.asc";
 
-    const [pkgRes, depRes, destData] = await Promise.all([
+    let [pkgRes, depRes, destData] = await Promise.all([
       supabaseRest<DbPackageRow[]>(pkgQuery, {
         requireWriteKey: includeUnpublished && isSupabaseWriteConfigured(),
       }),
       supabaseRest<DbDepartureRow[]>("package_departures?select=*&order=departure_date.asc"),
       listDestinations("", { includeHidden: includeUnpublished }),
     ]);
+
+    if (
+      pkgRes.ok &&
+      Array.isArray(pkgRes.data) &&
+      pkgRes.data.length === 0 &&
+      !includeUnpublished &&
+      isSupabaseWriteConfigured()
+    ) {
+      const seeded = await ensureSeedPackagesInSupabase();
+      if (seeded) {
+        [pkgRes, depRes, destData] = await Promise.all([
+          supabaseRest<DbPackageRow[]>(pkgQuery),
+          supabaseRest<DbDepartureRow[]>("package_departures?select=*&order=departure_date.asc"),
+          listDestinations("", { includeHidden: false }),
+        ]);
+      }
+    }
 
     if (pkgRes.ok && Array.isArray(pkgRes.data) && pkgRes.data.length > 0) {
       const departuresByPkg = new Map<string, PackageDeparture[]>();
@@ -1294,6 +1499,74 @@ export async function respondToCustomQuotation(input: {
 // ============================================================================
 // BOOKINGS: CREATION, ACCESS VERIFICATION & MANAGEMENT
 // ============================================================================
+async function insertSupabaseBookingRow(
+  rowPayload: Record<string, unknown>
+): Promise<{
+  ok: boolean;
+  status: number;
+  data: DbBookingRow[] | null;
+  error?: string | null;
+}> {
+  const firstRes = await supabaseRest<DbBookingRow[]>("bookings", {
+    method: "POST",
+    requireWriteKey: true,
+    prefer: "return=representation",
+    body: rowPayload,
+  });
+
+  if (firstRes.ok && Array.isArray(firstRes.data) && firstRes.data.length > 0) {
+    return { ok: true, status: firstRes.status, data: firstRes.data };
+  }
+
+  const errText = String(firstRes.error || "");
+  // If user_id does not exist in auth.users (e.g. local session or stale user),
+  // retry cleanly with user_id = null; visitor_id + access_token_hash still enforce ownership.
+  if (
+    rowPayload.user_id &&
+    (errText.includes("23503") || errText.includes("bookings_user_id_fkey"))
+  ) {
+    console.warn("Supabase bookings insert FK fallback (clearing unmatched user_id):", {
+      status: firstRes.status,
+      booking_reference: rowPayload.booking_reference,
+    });
+    const retryRes = await supabaseRest<DbBookingRow[]>("bookings", {
+      method: "POST",
+      requireWriteKey: true,
+      prefer: "return=representation",
+      body: {
+        ...rowPayload,
+        user_id: null,
+      },
+    });
+    if (retryRes.ok && Array.isArray(retryRes.data) && retryRes.data.length > 0) {
+      return { ok: true, status: retryRes.status, data: retryRes.data };
+    }
+    console.error("Supabase bookings insert failed after FK retry:", {
+      status: retryRes.status,
+      error: retryRes.error,
+      booking_reference: rowPayload.booking_reference,
+    });
+    return {
+      ok: false,
+      status: retryRes.status,
+      data: retryRes.data,
+      error: retryRes.error,
+    };
+  }
+
+  console.error("Supabase bookings insert failed:", {
+    status: firstRes.status,
+    error: firstRes.error,
+    booking_reference: rowPayload.booking_reference,
+  });
+  return {
+    ok: false,
+    status: firstRes.status,
+    data: firstRes.data,
+    error: firstRes.error,
+  };
+}
+
 export interface CreateBookingPayload {
   bookingType: "fixed_package" | "custom_trip";
   visitorId: string;
@@ -1360,6 +1633,17 @@ export async function createUnifiedBooking(payload: CreateBookingPayload): Promi
 
     if (isSupabaseWriteConfigured()) {
       const { pkg, source: pkgSource } = await getTravelPackageBySlug(slug);
+      if (pkgSource !== "supabase") {
+        console.error(
+          "Supabase booking blocked: travel_packages resolved to local fallback despite write configuration.",
+          { slug, pkgSource }
+        );
+        return {
+          ok: false,
+          status: 503,
+          error: "Unable to verify travel package from cloud database. Please try again.",
+        };
+      }
       if (pkgSource === "supabase") {
       if (!pkg) {
         return { ok: false, status: 404, error: "Selected travel package was not found." };
@@ -1435,43 +1719,38 @@ export async function createUnifiedBooking(payload: CreateBookingPayload): Promi
         requestedPlan,
       });
 
-      const insertRes = await supabaseRest<DbBookingRow[]>("bookings", {
-        method: "POST",
-        requireWriteKey: true,
-        prefer: "return=representation",
-        body: {
-          id: bookingId,
-          booking_reference: bookingRef,
-          booking_type: "fixed_package",
-          visitor_id: payload.visitorId,
-          user_id: payload.userId && isValidUuid(payload.userId) ? payload.userId : null,
-          access_token_hash: tokenHash,
-          idempotency_key: cleanIdempotencyKey,
-          destination_id: pkg.destination_id,
-          destination_name: pkg.destination_name,
-          destination_image: pkg.image_url,
-          package_id: pkg.id,
-          package_slug: pkg.slug,
-          departure_id: dep.id,
-          trip_title: pkg.title,
-          departure_date: dep.departure_date,
-          return_date: returnDate,
-          traveller_count: travellerCheck.travellerCount,
-          primary_contact: travellerCheck.primaryContact,
-          additional_travellers: travellerCheck.additionalTravellers,
-          booking_notes: travellerCheck.bookingNotes,
-          selected_addons: selectedAddons,
-          price_snapshot: priceSnapshot,
-          total_amount: priceSnapshot.finalAmount,
-          currency: "INR",
-          booking_status: "awaiting_confirmation",
-          payment_status: "not_started",
-          payment_plan: planBreakdown.effectiveBookingPlan,
-          advance_percent: planBreakdown.advancePercent,
-          amount_payable_now: planBreakdown.amountPayableNow,
-          amount_paid: 0,
-          remaining_balance: priceSnapshot.finalAmount,
-        },
+      const insertRes = await insertSupabaseBookingRow({
+        id: bookingId,
+        booking_reference: bookingRef,
+        booking_type: "fixed_package",
+        visitor_id: payload.visitorId,
+        user_id: payload.userId && isValidUuid(payload.userId) ? payload.userId : null,
+        access_token_hash: tokenHash,
+        idempotency_key: cleanIdempotencyKey,
+        destination_id: pkg.destination_id,
+        destination_name: pkg.destination_name,
+        destination_image: pkg.image_url,
+        package_id: pkg.id,
+        package_slug: pkg.slug,
+        departure_id: dep.id,
+        trip_title: pkg.title,
+        departure_date: dep.departure_date,
+        return_date: returnDate,
+        traveller_count: travellerCheck.travellerCount,
+        primary_contact: travellerCheck.primaryContact,
+        additional_travellers: travellerCheck.additionalTravellers,
+        booking_notes: travellerCheck.bookingNotes,
+        selected_addons: selectedAddons,
+        price_snapshot: priceSnapshot,
+        total_amount: priceSnapshot.finalAmount,
+        currency: "INR",
+        booking_status: "awaiting_confirmation",
+        payment_status: "not_started",
+        payment_plan: planBreakdown.effectiveBookingPlan,
+        advance_percent: planBreakdown.advancePercent,
+        amount_payable_now: planBreakdown.amountPayableNow,
+        amount_paid: 0,
+        remaining_balance: priceSnapshot.finalAmount,
       });
 
       if (!insertRes.ok || !Array.isArray(insertRes.data) || insertRes.data.length === 0) {
@@ -1605,7 +1884,7 @@ export async function createUnifiedBooking(payload: CreateBookingPayload): Promi
         booking_reference: bookingRef,
         booking_type: "fixed_package",
         visitor_id: payload.visitorId,
-        user_id: null,
+        user_id: payload.userId && isValidUuid(payload.userId) ? payload.userId : null,
         access_token_hash: tokenHash,
         idempotency_key: cleanIdempotencyKey,
         destination_id: pkg.destination_id,
@@ -1650,8 +1929,8 @@ export async function createUnifiedBooking(payload: CreateBookingPayload): Promi
           }),
         ],
         payment_provider: null,
-        razorpay_order_id: null,
-        razorpay_payment_id: null,
+        gateway_order_id: null,
+        gateway_payment_id: null,
         created_at: nowIso,
         updated_at: nowIso,
       };
@@ -1766,42 +2045,37 @@ export async function createUnifiedBooking(payload: CreateBookingPayload): Promi
           requestedPlan,
         });
 
-        const insertRes = await supabaseRest<DbBookingRow[]>("bookings", {
-          method: "POST",
-          requireWriteKey: true,
-          prefer: "return=representation",
-          body: {
-            id: bookingId,
-            booking_reference: bookingRef,
-            booking_type: "custom_trip",
-            visitor_id: payload.visitorId,
-            user_id: payload.userId && isValidUuid(payload.userId) ? payload.userId : null,
-            access_token_hash: tokenHash,
-            idempotency_key: cleanIdempotencyKey,
-            destination_id: reqRow.destination_id,
-            destination_name: destination?.name || reqRow.destination_id,
-            destination_image: destination?.image_url || "/destinations/dolomites.jpg",
-            custom_request_id: reqRow.id,
-            quotation_id: quoteRow.id,
-            trip_title: quoteRow.title,
-            departure_date: startDate,
-            return_date: returnDate,
-            traveller_count: travellerCheck.travellerCount,
-            primary_contact: travellerCheck.primaryContact,
-            additional_travellers: travellerCheck.additionalTravellers,
-            booking_notes: travellerCheck.bookingNotes,
-            selected_addons: selectedAddons,
-            price_snapshot: priceSnapshot,
-            total_amount: priceSnapshot.finalAmount,
-            currency: "INR",
-            booking_status: "awaiting_confirmation",
-            payment_status: "not_started",
-            payment_plan: planBreakdown.effectiveBookingPlan,
-            advance_percent: planBreakdown.advancePercent,
-            amount_payable_now: planBreakdown.amountPayableNow,
-            amount_paid: 0,
-            remaining_balance: priceSnapshot.finalAmount,
-          },
+        const insertRes = await insertSupabaseBookingRow({
+          id: bookingId,
+          booking_reference: bookingRef,
+          booking_type: "custom_trip",
+          visitor_id: payload.visitorId,
+          user_id: payload.userId && isValidUuid(payload.userId) ? payload.userId : null,
+          access_token_hash: tokenHash,
+          idempotency_key: cleanIdempotencyKey,
+          destination_id: reqRow.destination_id,
+          destination_name: destination?.name || reqRow.destination_id,
+          destination_image: destination?.image_url || "/destinations/dolomites.jpg",
+          custom_request_id: reqRow.id,
+          quotation_id: quoteRow.id,
+          trip_title: quoteRow.title,
+          departure_date: startDate,
+          return_date: returnDate,
+          traveller_count: travellerCheck.travellerCount,
+          primary_contact: travellerCheck.primaryContact,
+          additional_travellers: travellerCheck.additionalTravellers,
+          booking_notes: travellerCheck.bookingNotes,
+          selected_addons: selectedAddons,
+          price_snapshot: priceSnapshot,
+          total_amount: priceSnapshot.finalAmount,
+          currency: "INR",
+          booking_status: "awaiting_confirmation",
+          payment_status: "not_started",
+          payment_plan: planBreakdown.effectiveBookingPlan,
+          advance_percent: planBreakdown.advancePercent,
+          amount_payable_now: planBreakdown.amountPayableNow,
+          amount_paid: 0,
+          remaining_balance: priceSnapshot.finalAmount,
         });
 
         if (!insertRes.ok || !Array.isArray(insertRes.data) || insertRes.data.length === 0) {
@@ -1927,7 +2201,7 @@ export async function createUnifiedBooking(payload: CreateBookingPayload): Promi
       booking_reference: bookingRef,
       booking_type: "custom_trip",
       visitor_id: payload.visitorId,
-      user_id: null,
+      user_id: payload.userId && isValidUuid(payload.userId) ? payload.userId : null,
       access_token_hash: tokenHash,
       idempotency_key: cleanIdempotencyKey,
       destination_id: reqRow.destination_id,
@@ -1972,8 +2246,8 @@ export async function createUnifiedBooking(payload: CreateBookingPayload): Promi
         }),
       ],
       payment_provider: null,
-      razorpay_order_id: null,
-      razorpay_payment_id: null,
+      gateway_order_id: null,
+      gateway_payment_id: null,
       created_at: nowIso,
       updated_at: nowIso,
     };
@@ -2006,84 +2280,143 @@ export async function createUnifiedBooking(payload: CreateBookingPayload): Promi
   });
 }
 
-export async function listBookingsForVisitor(visitorId: string): Promise<{
+function isBookingReference(value: string): boolean {
+  return /^TRP-\d{4}-[A-Z0-9]{4,12}$/i.test(value.trim());
+}
+
+function resolveBookingLookup(bookingIdentifier: string): {
+  cleanId: string;
+  supabaseFilter: string;
+  isReference: boolean;
+} | null {
+  const clean = (bookingIdentifier || "").trim();
+  if (isBookingReference(clean)) {
+    const upper = clean.toUpperCase();
+    return {
+      cleanId: upper,
+      supabaseFilter: `booking_reference=eq.${encodeURIComponent(upper)}`,
+      isReference: true,
+    };
+  }
+  if (isValidUuid(clean)) {
+    return {
+      cleanId: clean,
+      supabaseFilter: `id=eq.${encodeURIComponent(clean)}`,
+      isReference: false,
+    };
+  }
+  return null;
+}
+
+function isBookingOwner(
+  row: { visitor_id: string; user_id?: string | null; access_token_hash: string },
+  input: { visitorId: string; userId?: string | null; accessToken?: string | null }
+): boolean {
+  if (row.visitor_id === input.visitorId) return true;
+  if (input.userId && isValidUuid(input.userId) && row.user_id === input.userId) return true;
+  return verifyAccessToken(input.accessToken, row.access_token_hash);
+}
+
+export async function listBookingsForVisitor(
+  visitorId: string,
+  userId?: string | null
+): Promise<{
   bookings: BookingRecord[];
   storage: "supabase" | "local";
 }> {
+  const hasValidUser = Boolean(userId && isValidUuid(userId));
+  const readLocalMatches = async (): Promise<BookingRecord[]> =>
+    withStoreLock(async () => {
+      const store = await readLocalStore();
+      return store.bookings
+        .filter(
+          (b) =>
+            b.visitor_id === visitorId ||
+            (hasValidUser && b.user_id === userId)
+        )
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .map(stripSensitiveBookingFields);
+    });
+
   if (isSupabaseWriteConfigured()) {
+    const visitorFilter = hasValidUser
+      ? `or=(visitor_id.eq.${encodeURIComponent(visitorId)},user_id.eq.${encodeURIComponent(userId as string)})`
+      : `visitor_id=eq.${encodeURIComponent(visitorId)}`;
     const res = await supabaseRest<DbBookingRow[]>(
-      `bookings?visitor_id=eq.${encodeURIComponent(visitorId)}&select=id,booking_reference,booking_type,visitor_id,user_id,destination_id,destination_name,destination_image,package_id,package_slug,departure_id,custom_request_id,quotation_id,trip_title,departure_date,return_date,traveller_count,primary_contact,additional_travellers,booking_notes,selected_addons,price_snapshot,total_amount,currency,booking_status,payment_status,payment_plan,advance_percent,amount_payable_now,amount_paid,remaining_balance,payment_provider,razorpay_order_id,razorpay_payment_id,razorpay_signature_verified,paid_at,payment_failure_reason,created_at,updated_at&order=created_at.desc`,
+      `bookings?${visitorFilter}&select=id,booking_reference,booking_type,visitor_id,user_id,destination_id,destination_name,destination_image,package_id,package_slug,departure_id,custom_request_id,quotation_id,trip_title,departure_date,return_date,traveller_count,primary_contact,additional_travellers,booking_notes,selected_addons,price_snapshot,total_amount,currency,booking_status,payment_status,payment_plan,advance_percent,amount_payable_now,amount_paid,remaining_balance,payment_provider,razorpay_order_id,razorpay_payment_id,razorpay_signature_verified,paid_at,payment_failure_reason,created_at,updated_at&order=created_at.desc`,
       { requireWriteKey: true }
     );
     if (res.ok && Array.isArray(res.data)) {
+      const dbRows = res.data.map((row) => mapDbBookingToRecord(row));
+      const localRows = await readLocalMatches();
+      if (localRows.length === 0) {
+        return { bookings: dbRows, storage: "supabase" };
+      }
+      const seenIds = new Set(dbRows.map((b) => b.id));
+      const merged = [
+        ...dbRows,
+        ...localRows.filter((b) => !seenIds.has(b.id)),
+      ].sort((a, b) => b.created_at.localeCompare(a.created_at));
       return {
-        bookings: res.data.map((row) => mapDbBookingToRecord(row)),
-        storage: "supabase",
+        bookings: merged,
+        storage: dbRows.length > 0 ? "supabase" : "local",
       };
     }
   }
 
-  return withStoreLock(async () => {
-    const store = await readLocalStore();
-    const rows = store.bookings
-      .filter((b) => b.visitor_id === visitorId)
-      .sort((a, b) => b.created_at.localeCompare(a.created_at))
-      .map(stripSensitiveBookingFields);
-    return { bookings: rows, storage: "local" };
-  });
+  return { bookings: await readLocalMatches(), storage: "local" };
 }
 
 export async function getAuthorizedBookingById(input: {
   bookingId: string;
   visitorId: string;
+  userId?: string | null;
   accessToken?: string | null;
 }): Promise<
   | { ok: true; booking: BookingRecord; storage: "supabase" | "local" }
   | { ok: false; status: number; error: string }
 > {
-  if (!isValidUuid(input.bookingId)) {
+  const lookup = resolveBookingLookup(input.bookingId);
+  if (!lookup) {
     return { ok: false, status: 400, error: "Invalid booking identifier." };
   }
 
   if (isSupabaseWriteConfigured()) {
     const res = await supabaseRest<DbBookingRow[]>(
-      `bookings?id=eq.${encodeURIComponent(input.bookingId)}&select=*`,
+      `bookings?${lookup.supabaseFilter}&select=*`,
       { requireWriteKey: true }
     );
-    if (res.ok && Array.isArray(res.data)) {
-      if (res.data.length === 0) {
-        return { ok: false, status: 404, error: "Booking not found." };
-      }
+    if (res.ok && Array.isArray(res.data) && res.data.length > 0) {
       const row = res.data[0];
-      const sessionAuthorized = row.visitor_id === input.visitorId;
-      const tokenAuthorized = verifyAccessToken(input.accessToken, row.access_token_hash);
-      if (!sessionAuthorized && !tokenAuthorized) {
+      if (!isBookingOwner(row, input)) {
         return {
           ok: false,
           status: 403,
           error: "Access denied. Valid booking access token or matching guest session required.",
         };
       }
-      const pRes = await supabaseRest<PaymentTransactionRecord[]>(
-        `booking_payments?booking_id=eq.${encodeURIComponent(input.bookingId)}&select=*&order=created_at.desc`,
+      const pRes = await supabaseRest<DbPaymentRow[]>(
+        `booking_payments?booking_id=eq.${encodeURIComponent(row.id)}&select=*&order=created_at.desc`,
         { requireWriteKey: true }
       );
-      const payments = pRes.ok && Array.isArray(pRes.data) ? pRes.data : [];
+      const payments =
+        pRes.ok && Array.isArray(pRes.data) ? pRes.data.map(mapDbPaymentToRecord) : [];
       return { ok: true, booking: mapDbBookingToRecord(row, payments), storage: "supabase" };
     }
   }
 
   return withStoreLock(async () => {
     const store = await readLocalStore();
-    const found = store.bookings.find((b) => b.id === input.bookingId);
+    const found = store.bookings.find((b) =>
+      lookup.isReference
+        ? b.booking_reference.toUpperCase() === lookup.cleanId
+        : b.id === lookup.cleanId
+    );
     if (!found) {
       return { ok: false, status: 404, error: "Booking not found." };
     }
 
-    const sessionAuthorized = found.visitor_id === input.visitorId;
-    const tokenAuthorized = verifyAccessToken(input.accessToken, found.access_token_hash);
-
-    if (!sessionAuthorized && !tokenAuthorized) {
+    if (!isBookingOwner(found, input)) {
       return {
         ok: false,
         status: 403,
@@ -2124,9 +2457,9 @@ export async function lookupBookingByReferenceAndEmail(input: {
       `bookings?booking_reference=eq.${encodeURIComponent(ref)}&select=*`,
       { requireWriteKey: true }
     );
-    if (res.ok && Array.isArray(res.data)) {
+    if (res.ok && Array.isArray(res.data) && res.data.length > 0) {
       const row = res.data[0];
-      if (!row || row.primary_contact.email.toLowerCase() !== email) {
+      if (row.primary_contact.email.toLowerCase() !== email) {
         return {
           ok: false,
           status: 404,
@@ -2172,12 +2505,14 @@ export async function lookupBookingByReferenceAndEmail(input: {
 export async function cancelAuthorizedBooking(input: {
   bookingId: string;
   visitorId: string;
+  userId?: string | null;
   accessToken?: string | null;
 }): Promise<
   | { ok: true; booking: BookingRecord }
   | { ok: false; status: number; error: string }
 > {
-  if (!isValidUuid(input.bookingId)) {
+  const lookup = resolveBookingLookup(input.bookingId);
+  if (!lookup) {
     return { ok: false, status: 400, error: "Invalid booking identifier." };
   }
 
@@ -2189,39 +2524,43 @@ export async function cancelAuthorizedBooking(input: {
       return { ok: true, booking: existing };
     }
 
-    const now = new Date().toISOString();
-    const patchRes = await supabaseRest<DbBookingRow[]>(
-      `bookings?id=eq.${encodeURIComponent(existing.id)}`,
-      {
-        method: "PATCH",
-        requireWriteKey: true,
-        prefer: "return=representation",
-        body: { booking_status: "cancelled", updated_at: now },
-      }
-    );
-
-    if (patchRes.ok && Array.isArray(patchRes.data) && patchRes.data.length > 0) {
-      if (existing.booking_type === "fixed_package" && existing.departure_id) {
-        await supabaseRest("rpc/release_package_departure_slots", {
-          method: "POST",
+    if (authCheck.storage === "supabase") {
+      const now = new Date().toISOString();
+      const patchRes = await supabaseRest<DbBookingRow[]>(
+        `bookings?id=eq.${encodeURIComponent(existing.id)}`,
+        {
+          method: "PATCH",
           requireWriteKey: true,
-          body: { p_departure_id: existing.departure_id, p_slots: existing.traveller_count },
-        });
+          prefer: "return=representation",
+          body: { booking_status: "cancelled", updated_at: now },
+        }
+      );
+
+      if (patchRes.ok && Array.isArray(patchRes.data) && patchRes.data.length > 0) {
+        if (existing.booking_type === "fixed_package" && existing.departure_id) {
+          await supabaseRest("rpc/release_package_departure_slots", {
+            method: "POST",
+            requireWriteKey: true,
+            body: { p_departure_id: existing.departure_id, p_slots: existing.traveller_count },
+          });
+        }
+        return { ok: true, booking: mapDbBookingToRecord(patchRes.data[0]) };
       }
-      return { ok: true, booking: mapDbBookingToRecord(patchRes.data[0]) };
     }
   }
 
   return withStoreLock(async () => {
     const store = await readLocalStore();
-    const row = store.bookings.find((b) => b.id === input.bookingId);
+    const row = store.bookings.find((b) =>
+      lookup.isReference
+        ? b.booking_reference.toUpperCase() === lookup.cleanId
+        : b.id === lookup.cleanId
+    );
     if (!row) {
       return { ok: false, status: 404, error: "Booking not found." };
     }
 
-    const sessionAuthorized = row.visitor_id === input.visitorId;
-    const tokenAuthorized = verifyAccessToken(input.accessToken, row.access_token_hash);
-    if (!sessionAuthorized && !tokenAuthorized) {
+    if (!isBookingOwner(row, input)) {
       return { ok: false, status: 403, error: "Access denied for cancelling this booking." };
     }
 
@@ -2330,7 +2669,8 @@ function mapDbToOwnerBooking(
 
 function computeMetricsFromRows(
   bookings: Array<{ booking_status: BookingStatus; payment_status: PaymentStatus }>,
-  customRequests: Array<{ status: string; owner_approved: boolean }>
+  customRequests: Array<{ status: string; owner_approved: boolean }>,
+  payments: PaymentTransactionRecord[] = []
 ): OwnerDashboardMetrics {
   let pendingBookings = 0;
   let confirmedBookings = 0;
@@ -2361,6 +2701,23 @@ function computeMetricsFromRows(
     }
   }
 
+  let realRevenueInr = 0;
+  let demoTransactionsCount = 0;
+  let demoVolumeInr = 0;
+
+  for (const p of payments) {
+    const isDemo = Boolean(p.is_demo || p.provider === "demo_mode");
+    const amt = Math.max(0, Math.round(Number(p.amount_inr) || 0));
+    if (isDemo) {
+      demoTransactionsCount++;
+      if (p.status === "verified") {
+        demoVolumeInr += amt;
+      }
+    } else if (p.status === "verified") {
+      realRevenueInr += amt;
+    }
+  }
+
   const pendingCustomRequests = customRequests.filter(
     (r) => !r.owner_approved || r.status === "submitted" || r.status === "under_review"
   ).length;
@@ -2375,6 +2732,9 @@ function computeMetricsFromRows(
     pendingCustomRequests,
     paymentsVerified,
     pendingPayments,
+    realRevenueInr,
+    demoTransactionsCount,
+    demoVolumeInr,
   };
 }
 
@@ -2475,19 +2835,41 @@ export async function getOwnerDashboardOverview(): Promise<{
   metrics: OwnerDashboardMetrics;
   recentBookings: OwnerBookingRecord[];
   recentCustomRequests: CustomTripRequest[];
+  recentDemoTransactions: PaymentTransactionRecord[];
   source: "supabase" | "local";
 }> {
-  const [{ bookings, source }, customRequests] = await Promise.all([
+  const [{ bookings, source }, customRequests, allPayments] = await Promise.all([
     listOwnerBookings({ sort: "newest" }),
     listAllCustomRequestsForOwner(),
+    (async (): Promise<PaymentTransactionRecord[]> => {
+      if (isSupabaseWriteConfigured()) {
+        const pRes = await supabaseRest<DbPaymentRow[]>(
+          "booking_payments?select=*&order=created_at.desc&limit=100",
+          { requireWriteKey: true }
+        );
+        if (pRes.ok && Array.isArray(pRes.data)) {
+          return pRes.data.map(mapDbPaymentToRecord);
+        }
+      }
+      return withStoreLock(async () => {
+        const store = await readLocalStore();
+        return [...(store.payments || [])].sort((a, b) =>
+          b.created_at.localeCompare(a.created_at)
+        );
+      });
+    })(),
   ]);
 
-  const metrics = computeMetricsFromRows(bookings, customRequests.requests);
+  const metrics = computeMetricsFromRows(bookings, customRequests.requests, allPayments);
+  const recentDemoTransactions = allPayments
+    .filter((p) => Boolean(p.is_demo || p.provider === "demo_mode"))
+    .slice(0, 15);
 
   return {
     metrics,
     recentBookings: bookings.slice(0, 6),
     recentCustomRequests: customRequests.requests.slice(0, 5),
+    recentDemoTransactions,
     source: source === "supabase" ? "supabase" : customRequests.source,
   };
 }
@@ -2510,7 +2892,7 @@ export async function getOwnerBookingDetails(bookingId: string): Promise<
         `booking_events?booking_id=eq.${encodeURIComponent(bookingId)}&select=*&order=created_at.desc`,
         { requireWriteKey: true }
       ),
-      supabaseRest<PaymentTransactionRecord[]>(
+      supabaseRest<DbPaymentRow[]>(
         `booking_payments?booking_id=eq.${encodeURIComponent(bookingId)}&select=*&order=created_at.desc`,
         { requireWriteKey: true }
       ),
@@ -2537,7 +2919,12 @@ export async function getOwnerBookingDetails(bookingId: string): Promise<
       }
       return {
         ok: true,
-        booking: mapDbToOwnerBooking(row, itinerary, eRes.data || [], pRes.data || []),
+        booking: mapDbToOwnerBooking(
+          row,
+          itinerary,
+          eRes.data || [],
+          (pRes.data || []).map(mapDbPaymentToRecord)
+        ),
         source: "supabase",
       };
     }
@@ -3161,7 +3548,7 @@ export async function issueOwnerCustomQuotation(input: {
   const cleanNotes = sanitizeText(input.ownerNotes || "", 800);
   const paymentTerms =
     sanitizeText(input.paymentTerms || "", 400) ||
-    "Reservation confirmed upon booking acceptance; payment collected once online Razorpay checkout is enabled.";
+    "Reservation confirmed upon booking acceptance; payment collected via Cashfree Payments Sandbox checkout.";
 
   const inclusions = Array.isArray(input.inclusions)
     ? input.inclusions.map((s) => sanitizeText(s, 200)).filter(Boolean)
@@ -3850,7 +4237,7 @@ export async function updateOwnerTravelPackage(
 
 
 // ============================================================================
-// RAZORPAY TEST MODE PAYMENTS (Full + Advance 20% + Remaining Balance)
+// CASHFREE SANDBOX (TEST MODE) PAYMENTS (Full + Advance 20% + Remaining Balance)
 // ============================================================================
 function validateBookingPaymentEligibility(
   booking: Pick<
@@ -3960,18 +4347,23 @@ function validateBookingPaymentEligibility(
   };
 }
 
-export async function createRazorpayOrderForBooking(input: {
+export async function createCashfreeOrderForBooking(input: {
   bookingId: string;
   paymentPlan?: PaymentAttemptPlan;
+  paymentMethod?: string | null;
+  returnUrlBase: string;
+  notifyUrl: string;
   visitorId: string;
+  userId?: string | null;
   accessToken?: string | null;
 }): Promise<
   | {
       ok: true;
-      keyId: string;
       orderId: string;
-      amountPaise: number;
+      cfOrderId: string | null;
+      paymentSessionId: string;
       amountInr: number;
+      amountPaise: number;
       totalAmount: number;
       amountPaid: number;
       remainingBalanceAfter: number;
@@ -3980,7 +4372,6 @@ export async function createRazorpayOrderForBooking(input: {
       currency: "INR";
       bookingReference: string;
       tripTitle: string;
-      prefill: { name: string; email: string; contact: string };
       payment: PaymentTransactionRecord;
     }
   | { ok: false; status: number; code?: string; error: string }
@@ -3989,19 +4380,85 @@ export async function createRazorpayOrderForBooking(input: {
     return { ok: false, status: 400, error: "Invalid booking identifier." };
   }
 
+  const creds = getCashfreeSandboxCredentials();
+  if (!creds.ok) {
+    return creds;
+  }
+
+  const cleanMethod = input.paymentMethod ? sanitizeText(input.paymentMethod, 40) : "";
+
+  const initiateWithGateway = async (
+    row: BookingRecord,
+    attemptPlan: PaymentAttemptPlan,
+    eligible: {
+      amountInr: number;
+      amountPaise: number;
+      planBreakdown: ReturnType<typeof calculatePaymentAmounts> & {
+        attemptPlan: PaymentAttemptPlan;
+        effectiveBookingPlan: PaymentPlan;
+      };
+    }
+  ) => {
+    const orderId = generateCashfreeOrderId();
+    const returnUrl = `${input.returnUrlBase}?order_id={order_id}&booking_id=${encodeURIComponent(row.id)}`;
+
+    const cfRes = await createCashfreeSandboxOrder({
+      orderId,
+      amountInr: eligible.amountInr,
+      customerId: row.user_id || row.visitor_id || row.id,
+      customerName: row.primary_contact.fullName,
+      customerEmail: row.primary_contact.email,
+      customerPhone: row.primary_contact.phone,
+      returnUrl,
+      notifyUrl: input.notifyUrl,
+      orderNote: `Tripora ${row.booking_reference} (${attemptPlan})`,
+    });
+
+    if (!cfRes.ok) {
+      return cfRes;
+    }
+
+    const now = new Date().toISOString();
+    const paymentRecord: PaymentTransactionRecord = {
+      id: crypto.randomUUID(),
+      booking_id: row.id,
+      booking_reference: row.booking_reference,
+      provider: "cashfree_sandbox",
+      payment_method: cleanMethod || null,
+      is_demo: false,
+      payment_plan: attemptPlan,
+      order_id: cfRes.order.order_id,
+      payment_id: cfRes.order.cf_order_id ? String(cfRes.order.cf_order_id) : null,
+      amount_paise: eligible.amountPaise,
+      amount_inr: eligible.amountInr,
+      currency: "INR",
+      status: "created",
+      payment_verified: false,
+      failure_code: null,
+      failure_reason: null,
+      paid_at: null,
+      created_at: now,
+      updated_at: now,
+    };
+
+    return {
+      ok: true as const,
+      orderId: cfRes.order.order_id,
+      cfOrderId: cfRes.order.cf_order_id ? String(cfRes.order.cf_order_id) : null,
+      paymentSessionId: cfRes.paymentSessionId,
+      paymentRecord,
+      now,
+    };
+  };
+
   if (isSupabaseWriteConfigured()) {
     const bRes = await supabaseRest<DbBookingRow[]>(
       `bookings?id=eq.${encodeURIComponent(input.bookingId)}&select=*`,
       { requireWriteKey: true }
     );
-    if (bRes.ok && Array.isArray(bRes.data)) {
-      if (bRes.data.length === 0) {
-        return { ok: false, status: 404, error: "Booking not found." };
-      }
+    if (bRes.ok && Array.isArray(bRes.data) && bRes.data.length > 0) {
       const row = bRes.data[0];
-      const sessionAuthorized = row.visitor_id === input.visitorId;
-      const tokenAuthorized = verifyAccessToken(input.accessToken, row.access_token_hash);
-      if (!sessionAuthorized && !tokenAuthorized) {
+      if (!isBookingOwner(row, input)) {
         return {
           ok: false,
           status: 403,
@@ -4029,41 +4486,14 @@ export async function createRazorpayOrderForBooking(input: {
       }
 
       const { planBreakdown } = eligible;
-      const orderRes = await createRazorpayTestOrder({
-        amountPaise: eligible.amountPaise,
-        receipt: row.booking_reference,
-        notes: {
-          booking_id: row.id,
-          booking_reference: row.booking_reference,
-          booking_type: row.booking_type,
-          payment_plan: planBreakdown.attemptPlan,
-        },
-      });
-      if (!orderRes.ok) {
-        return orderRes;
+      const initiated = await initiateWithGateway(
+        mappedBooking,
+        planBreakdown.attemptPlan,
+        eligible
+      );
+      if (!initiated.ok) {
+        return initiated;
       }
-
-      const now = new Date().toISOString();
-      const paymentId = crypto.randomUUID();
-      const paymentRow: PaymentTransactionRecord = {
-        id: paymentId,
-        booking_id: row.id,
-        booking_reference: row.booking_reference,
-        provider: "razorpay_test",
-        payment_plan: planBreakdown.attemptPlan,
-        razorpay_order_id: orderRes.order.id,
-        razorpay_payment_id: null,
-        amount_paise: eligible.amountPaise,
-        amount_inr: eligible.amountInr,
-        currency: "INR",
-        status: "created",
-        signature_verified: false,
-        failure_code: null,
-        failure_reason: null,
-        paid_at: null,
-        created_at: now,
-        updated_at: now,
-      };
 
       const nextBookingPaymentStatus: PaymentStatus =
         planBreakdown.amountPaid > 0 ? "partially_paid" : "pending";
@@ -4072,7 +4502,7 @@ export async function createRazorpayOrderForBooking(input: {
         supabaseRest("booking_payments", {
           method: "POST",
           requireWriteKey: true,
-          body: paymentRow,
+          body: paymentRecordToDbRow(initiated.paymentRecord),
         }),
         supabaseRest(`bookings?id=eq.${encodeURIComponent(row.id)}`, {
           method: "PATCH",
@@ -4084,11 +4514,11 @@ export async function createRazorpayOrderForBooking(input: {
             amount_payable_now: planBreakdown.amountPayableNow,
             amount_paid: planBreakdown.amountPaid,
             remaining_balance: planBreakdown.remainingBalanceBefore,
-            payment_provider: "razorpay_test",
-            razorpay_order_id: orderRes.order.id,
+            payment_provider: "cashfree_sandbox",
+            razorpay_order_id: initiated.orderId,
             razorpay_signature_verified: false,
             payment_failure_reason: null,
-            updated_at: now,
+            updated_at: initiated.now,
           },
         }),
         supabaseRest("booking_events", {
@@ -4098,20 +4528,21 @@ export async function createRazorpayOrderForBooking(input: {
             bookingId: row.id,
             actorType: "customer",
             eventType: "payment_updated",
-            summary: `Initiated Razorpay test order ${orderRes.order.id} (${planBreakdown.attemptPlan}) for ₹${eligible.amountInr.toLocaleString("en-IN")}.`,
+            summary: `Created Cashfree Sandbox order ${initiated.orderId} (${planBreakdown.attemptPlan}) for ₹${eligible.amountInr.toLocaleString("en-IN")}.`,
             previousStatus: row.payment_status,
             newStatus: nextBookingPaymentStatus,
-            createdAt: now,
+            createdAt: initiated.now,
           }),
         }),
       ]);
 
       return {
         ok: true,
-        keyId: orderRes.keyId,
-        orderId: orderRes.order.id,
-        amountPaise: eligible.amountPaise,
+        orderId: initiated.orderId,
+        cfOrderId: initiated.cfOrderId,
+        paymentSessionId: initiated.paymentSessionId,
         amountInr: eligible.amountInr,
+        amountPaise: eligible.amountPaise,
         totalAmount: planBreakdown.totalAmount,
         amountPaid: planBreakdown.amountPaid,
         remainingBalanceAfter: planBreakdown.remainingBalanceAfterPayment,
@@ -4120,12 +4551,7 @@ export async function createRazorpayOrderForBooking(input: {
         currency: "INR",
         bookingReference: row.booking_reference,
         tripTitle: row.trip_title,
-        prefill: {
-          name: row.primary_contact.fullName,
-          email: row.primary_contact.email,
-          contact: row.primary_contact.phone,
-        },
-        payment: paymentRow,
+        payment: initiated.paymentRecord,
       };
     }
   }
@@ -4137,9 +4563,7 @@ export async function createRazorpayOrderForBooking(input: {
       return { ok: false, status: 404, error: "Booking not found." };
     }
     const found = store.bookings[idx];
-    const sessionAuthorized = found.visitor_id === input.visitorId;
-    const tokenAuthorized = verifyAccessToken(input.accessToken, found.access_token_hash);
-    if (!sessionAuthorized && !tokenAuthorized) {
+    if (!isBookingOwner(found, input)) {
       return {
         ok: false,
         status: 403,
@@ -4152,8 +4576,9 @@ export async function createRazorpayOrderForBooking(input: {
         ? store.quotations.find((q) => q.id === found.quotation_id) || null
         : null;
 
+    const mappedCurrent = stripSensitiveBookingFields(found);
     const eligible = validateBookingPaymentEligibility(
-      stripSensitiveBookingFields(found),
+      mappedCurrent,
       linkedQuotation,
       input.paymentPlan
     );
@@ -4162,40 +4587,14 @@ export async function createRazorpayOrderForBooking(input: {
     }
 
     const { planBreakdown } = eligible;
-    const orderRes = await createRazorpayTestOrder({
-      amountPaise: eligible.amountPaise,
-      receipt: found.booking_reference,
-      notes: {
-        booking_id: found.id,
-        booking_reference: found.booking_reference,
-        booking_type: found.booking_type,
-        payment_plan: planBreakdown.attemptPlan,
-      },
-    });
-    if (!orderRes.ok) {
-      return orderRes;
+    const initiated = await initiateWithGateway(
+      mappedCurrent,
+      planBreakdown.attemptPlan,
+      eligible
+    );
+    if (!initiated.ok) {
+      return initiated;
     }
-
-    const now = new Date().toISOString();
-    const paymentRow: PaymentTransactionRecord = {
-      id: crypto.randomUUID(),
-      booking_id: found.id,
-      booking_reference: found.booking_reference,
-      provider: "razorpay_test",
-      payment_plan: planBreakdown.attemptPlan,
-      razorpay_order_id: orderRes.order.id,
-      razorpay_payment_id: null,
-      amount_paise: eligible.amountPaise,
-      amount_inr: eligible.amountInr,
-      currency: "INR",
-      status: "created",
-      signature_verified: false,
-      failure_code: null,
-      failure_reason: null,
-      paid_at: null,
-      created_at: now,
-      updated_at: now,
-    };
 
     const prevPaymentStatus = found.payment_status;
     const nextBookingPaymentStatus: PaymentStatus =
@@ -4206,34 +4605,35 @@ export async function createRazorpayOrderForBooking(input: {
     found.amount_payable_now = planBreakdown.amountPayableNow;
     found.amount_paid = planBreakdown.amountPaid;
     found.remaining_balance = planBreakdown.remainingBalanceBefore;
-    found.payment_provider = "razorpay_test";
-    found.razorpay_order_id = orderRes.order.id;
-    found.razorpay_signature_verified = false;
+    found.payment_provider = "cashfree_sandbox";
+    found.gateway_order_id = initiated.orderId;
+    found.payment_verified = false;
     found.payment_failure_reason = null;
-    found.updated_at = now;
+    found.updated_at = initiated.now;
     found.history = [
       ...(found.history || []),
       createBookingEvent({
         bookingId: found.id,
         actorType: "customer",
         eventType: "payment_updated",
-        summary: `Initiated Razorpay test order ${orderRes.order.id} (${planBreakdown.attemptPlan}) for ₹${eligible.amountInr.toLocaleString("en-IN")}.`,
+        summary: `Created Cashfree Sandbox order ${initiated.orderId} (${planBreakdown.attemptPlan}) for ₹${eligible.amountInr.toLocaleString("en-IN")}.`,
         previousStatus: prevPaymentStatus,
         newStatus: nextBookingPaymentStatus,
-        createdAt: now,
+        createdAt: initiated.now,
       }),
     ];
 
     store.bookings[idx] = found;
-    store.payments = [...(store.payments || []), paymentRow];
+    store.payments = [...(store.payments || []), initiated.paymentRecord];
     await writeLocalStore(store);
 
     return {
       ok: true,
-      keyId: orderRes.keyId,
-      orderId: orderRes.order.id,
-      amountPaise: eligible.amountPaise,
+      orderId: initiated.orderId,
+      cfOrderId: initiated.cfOrderId,
+      paymentSessionId: initiated.paymentSessionId,
       amountInr: eligible.amountInr,
+      amountPaise: eligible.amountPaise,
       totalAmount: planBreakdown.totalAmount,
       amountPaid: planBreakdown.amountPaid,
       remainingBalanceAfter: planBreakdown.remainingBalanceAfterPayment,
@@ -4242,223 +4642,246 @@ export async function createRazorpayOrderForBooking(input: {
       currency: "INR",
       bookingReference: found.booking_reference,
       tripTitle: found.trip_title,
-      prefill: {
-        name: found.primary_contact.fullName,
-        email: found.primary_contact.email,
-        contact: found.primary_contact.phone,
-      },
-      payment: paymentRow,
+      payment: initiated.paymentRecord,
     };
   });
 }
 
-export async function verifyRazorpayPaymentForBooking(input: {
-  bookingId: string;
-  razorpayOrderId: string;
-  razorpayPaymentId: string;
-  razorpaySignature: string;
-  visitorId: string;
-  accessToken?: string | null;
-}): Promise<
+export type CashfreeVerifyResult =
   | {
       ok: true;
+      verified: boolean;
       idempotent: boolean;
+      outcome: "success" | "failed" | "cancelled";
+      bookingId: string;
+      bookingReference: string;
+      orderId: string;
+      paymentId: string | null;
+      paymentMethod?: string | null;
+      reason?: string;
       booking: BookingRecord;
       payment: PaymentTransactionRecord | null;
     }
-  | { ok: false; status: number; code?: string; error: string }
-> {
-  if (!isValidUuid(input.bookingId)) {
-    return { ok: false, status: 400, error: "Invalid booking identifier." };
-  }
+  | {
+      ok: false;
+      status: number;
+      code?: string;
+      bookingId?: string | null;
+      orderId?: string | null;
+      error: string;
+    };
 
-  const orderId = sanitizeText(input.razorpayOrderId, 80);
-  const paymentId = sanitizeText(input.razorpayPaymentId, 80);
-  const signature = (input.razorpaySignature || "").trim();
+export async function verifyCashfreeOrderForBooking(input: {
+  orderId: string;
+  bookingIdHint?: string;
+  requireOwnershipCheck?: boolean;
+  visitorId?: string;
+  userId?: string | null;
+  accessToken?: string | null;
+}): Promise<CashfreeVerifyResult> {
+  const cleanOrderId = sanitizeText(input.orderId || "", 80);
+  const bookingHint = input.bookingIdHint ? sanitizeText(input.bookingIdHint, 80) : "";
 
-  if (!orderId || !paymentId || !signature) {
+  if (!cleanOrderId) {
     return {
       ok: false,
       status: 400,
-      error: "razorpay_order_id, razorpay_payment_id, and razorpay_signature are required.",
+      bookingId: bookingHint || null,
+      error: "Cashfree orderId is required for verification.",
     };
   }
 
-  const creds = getRazorpayTestCredentials();
-  if (!creds.ok) {
-    return creds;
+  // Always verify status directly against Cashfree Sandbox server API
+  const [cfOrderRes, cfPaymentsRes] = await Promise.all([
+    fetchCashfreeSandboxOrder(cleanOrderId),
+    fetchCashfreeSandboxOrderPayments(cleanOrderId),
+  ]);
+
+  if (!cfOrderRes.ok) {
+    return {
+      ok: false,
+      status: cfOrderRes.status,
+      code: cfOrderRes.code,
+      bookingId: bookingHint || null,
+      orderId: cleanOrderId,
+      error: cfOrderRes.error,
+    };
   }
 
+  const cfOrder = cfOrderRes.order;
+  const cfPayments = cfPaymentsRes.ok ? cfPaymentsRes.payments : [];
+  const successAttempt = cfPayments.find(
+    (p) => (p.payment_status || "").toUpperCase() === "SUCCESS"
+  );
+  const latestAttempt = successAttempt || cfPayments[0] || null;
+  const cfPaymentId = latestAttempt?.cf_payment_id
+    ? String(latestAttempt.cf_payment_id)
+    : cfOrder.cf_order_id
+      ? String(cfOrder.cf_order_id)
+      : null;
+  const cfMethodGroup = latestAttempt?.payment_group
+    ? `cashfree_${String(latestAttempt.payment_group).toLowerCase()}`
+    : null;
+  const cfOrderStatus = (cfOrder.order_status || "").toUpperCase();
+  const cfAttemptStatus = (latestAttempt?.payment_status || "").toUpperCase();
+
+  const isPaidOrder =
+    cfOrderStatus === "PAID" &&
+    (!cfPaymentsRes.ok || Boolean(successAttempt));
+  const isCancelledAttempt =
+    cfAttemptStatus === "USER_DROPPED" ||
+    cfAttemptStatus === "CANCELLED" ||
+    cfOrderStatus === "ACTIVE" ||
+    cfOrderStatus === "TERMINATED";
+
+  const now = new Date().toISOString();
+
   if (isSupabaseWriteConfigured()) {
+    const pRes = await supabaseRest<DbPaymentRow[]>(
+      `booking_payments?razorpay_order_id=eq.${encodeURIComponent(cleanOrderId)}&select=*`,
+      { requireWriteKey: true }
+    );
+    const attemptDbRow = pRes.data?.[0] || null;
+    const resolvedBookingId = attemptDbRow?.booking_id || bookingHint;
+
+    if (!isValidUuid(resolvedBookingId)) {
+      return {
+        ok: false,
+        status: 404,
+        orderId: cleanOrderId,
+        error: "Unable to match Cashfree order to a valid Tripora booking.",
+      };
+    }
+
     const [bRes, allPayRes] = await Promise.all([
       supabaseRest<DbBookingRow[]>(
-        `bookings?id=eq.${encodeURIComponent(input.bookingId)}&select=*`,
+        `bookings?id=eq.${encodeURIComponent(resolvedBookingId)}&select=*`,
         { requireWriteKey: true }
       ),
-      supabaseRest<PaymentTransactionRecord[]>(
-        `booking_payments?booking_id=eq.${encodeURIComponent(input.bookingId)}&select=*&order=created_at.desc`,
+      supabaseRest<DbPaymentRow[]>(
+        `booking_payments?booking_id=eq.${encodeURIComponent(resolvedBookingId)}&select=*&order=created_at.desc`,
         { requireWriteKey: true }
       ),
     ]);
 
-    if (bRes.ok && Array.isArray(bRes.data)) {
-      if (bRes.data.length === 0) {
-        return { ok: false, status: 404, error: "Booking not found." };
-      }
-      const row = bRes.data[0];
-      const sessionAuthorized = row.visitor_id === input.visitorId;
-      const tokenAuthorized = verifyAccessToken(input.accessToken, row.access_token_hash);
-      if (!sessionAuthorized && !tokenAuthorized) {
-        return { ok: false, status: 403, error: "Access denied for this booking payment." };
-      }
+    const row = bRes.data?.[0];
+    if (!row) {
+      return {
+        ok: false,
+        status: 404,
+        bookingId: resolvedBookingId,
+        orderId: cleanOrderId,
+        error: "Booking not found for Cashfree order.",
+      };
+    }
 
-      const bookingPayments = allPayRes.data || [];
-      const attemptRow =
-        bookingPayments.find((p) => p.razorpay_order_id === orderId) || null;
+    if (
+      input.requireOwnershipCheck &&
+      !isBookingOwner(row, {
+        visitorId: input.visitorId || "",
+        userId: input.userId,
+        accessToken: input.accessToken,
+      })
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        bookingId: row.id,
+        orderId: cleanOrderId,
+        error: "Access denied for this booking payment.",
+      };
+    }
 
-      // Exact idempotent replay on an already-verified attempt
-      if (attemptRow?.status === "verified" && attemptRow.razorpay_payment_id === paymentId) {
+    const mappedPayments = (allPayRes.data || []).map(mapDbPaymentToRecord);
+    const attemptRow =
+      mappedPayments.find((p) => p.order_id === cleanOrderId) ||
+      (attemptDbRow ? mapDbPaymentToRecord(attemptDbRow) : null);
+
+    if (!attemptRow && row.razorpay_order_id !== cleanOrderId) {
+      return {
+        ok: false,
+        status: 400,
+        bookingId: row.id,
+        orderId: cleanOrderId,
+        error: "Cashfree order ID does not belong to this booking.",
+      };
+    }
+
+    const mappedCurrent = mapDbBookingToRecord(row, mappedPayments);
+
+    // Idempotent replay: return verified state immediately without double-crediting balance
+    if (attemptRow?.status === "verified") {
+      return {
+        ok: true,
+        verified: true,
+        idempotent: true,
+        outcome: "success",
+        bookingId: row.id,
+        bookingReference: row.booking_reference,
+        orderId: cleanOrderId,
+        paymentId: attemptRow.payment_id || cfPaymentId,
+        paymentMethod: attemptRow.payment_method || cfMethodGroup,
+        booking: mappedCurrent,
+        payment: attemptRow,
+      };
+    }
+
+    const expectedAmountInr = attemptRow
+      ? Math.round(Number(attemptRow.amount_inr))
+      : Math.round(Number(mappedCurrent.amount_payable_now || row.total_amount));
+
+    if (
+      (cfOrder.order_currency || "INR").toUpperCase() !== "INR" ||
+      Math.abs(Number(cfOrder.order_amount) - expectedAmountInr) > 0.01
+    ) {
+      const mismatchReason = `Cashfree order amount (${cfOrder.order_amount} ${cfOrder.order_currency}) mismatched server booking amount (₹${expectedAmountInr}).`;
+      if (attemptRow) {
+        await supabaseRest(
+          `booking_payments?id=eq.${encodeURIComponent(attemptRow.id)}`,
+          {
+            method: "PATCH",
+            requireWriteKey: true,
+            body: {
+              status: "failed",
+              signature_verified: false,
+              failure_code: "AMOUNT_MISMATCH",
+              failure_reason: mismatchReason,
+              updated_at: now,
+            },
+          }
+        );
+      }
+      return {
+        ok: false,
+        status: 400,
+        bookingId: row.id,
+        orderId: cleanOrderId,
+        error: mismatchReason,
+      };
+    }
+
+    if (isPaidOrder) {
+      if (isBookingFullyPaid(row.payment_status)) {
         return {
           ok: true,
+          verified: true,
           idempotent: true,
-          booking: mapDbBookingToRecord(row, bookingPayments),
+          outcome: "success",
+          bookingId: row.id,
+          bookingReference: row.booking_reference,
+          orderId: cleanOrderId,
+          paymentId: cfPaymentId,
+          paymentMethod: attemptRow?.payment_method || cfMethodGroup,
+          booking: mappedCurrent,
           payment: attemptRow,
         };
       }
 
-      if (isBookingFullyPaid(row.payment_status)) {
-        if (row.razorpay_order_id === orderId && row.razorpay_payment_id === paymentId) {
-          return {
-            ok: true,
-            idempotent: true,
-            booking: mapDbBookingToRecord(row, bookingPayments),
-            payment: attemptRow,
-          };
-        }
-        return {
-          ok: false,
-          status: 409,
-          error: "This booking has already been paid in full.",
-        };
-      }
-
-      if (row.booking_status === "cancelled" || row.booking_status === "rejected") {
-        return {
-          ok: false,
-          status: 400,
-          error: "Cancelled or rejected bookings cannot be paid.",
-        };
-      }
-
-      if (!attemptRow && row.razorpay_order_id !== orderId) {
-        return {
-          ok: false,
-          status: 400,
-          error: "Order ID does not belong to this booking.",
-        };
-      }
-
-      let linkedQuotation: TripQuotation | null = null;
-      if (row.booking_type === "custom_trip" && row.quotation_id) {
-        const qRes = await supabaseRest<TripQuotation[]>(
-          `trip_quotations?id=eq.${encodeURIComponent(row.quotation_id)}&select=*`,
-          { requireWriteKey: true }
-        );
-        linkedQuotation = qRes.data?.[0] || null;
-      }
-
-      const mappedCurrent = mapDbBookingToRecord(row, bookingPayments);
       const attemptPlan: PaymentAttemptPlan =
         attemptRow?.payment_plan || mappedCurrent.payment_plan || "full";
-      const eligible = validateBookingPaymentEligibility(
-        mappedCurrent,
-        linkedQuotation,
-        attemptPlan
-      );
-      if (!eligible.ok) {
-        return eligible;
-      }
-
-      const expectedAttemptInr = attemptRow
-        ? Math.round(Number(attemptRow.amount_inr))
-        : eligible.amountInr;
-      const expectedAttemptPaise = attemptRow
-        ? Number(attemptRow.amount_paise)
-        : eligible.amountPaise;
-
-      const now = new Date().toISOString();
-      const signatureValid = verifyRazorpayPaymentSignature({
-        orderId,
-        paymentId,
-        signature,
-        keySecret: creds.keySecret,
-      });
-
       const currentPaid = Math.max(0, Math.round(Number(mappedCurrent.amount_paid) || 0));
-      if (!signatureValid) {
-        const failMsg = "Razorpay HMAC-SHA256 payment signature verification failed.";
-        const fallbackStatus: PaymentStatus = currentPaid > 0 ? "partially_paid" : "failed";
-        await Promise.all([
-          attemptRow
-            ? supabaseRest(
-                `booking_payments?id=eq.${encodeURIComponent(attemptRow.id)}`,
-                {
-                  method: "PATCH",
-                  requireWriteKey: true,
-                  body: {
-                    razorpay_payment_id: paymentId,
-                    status: "failed",
-                    signature_verified: false,
-                    failure_code: "SIGNATURE_MISMATCH",
-                    failure_reason: failMsg,
-                    updated_at: now,
-                  },
-                }
-              )
-            : Promise.resolve(),
-          supabaseRest(`bookings?id=eq.${encodeURIComponent(row.id)}`, {
-            method: "PATCH",
-            requireWriteKey: true,
-            body: {
-              payment_status: fallbackStatus,
-              razorpay_payment_id: paymentId,
-              razorpay_signature_verified: false,
-              payment_failure_reason: failMsg,
-              updated_at: now,
-            },
-          }),
-          supabaseRest("booking_events", {
-            method: "POST",
-            requireWriteKey: true,
-            body: createBookingEvent({
-              bookingId: row.id,
-              actorType: "system",
-              eventType: "payment_updated",
-              summary: failMsg,
-              previousStatus: row.payment_status,
-              newStatus: fallbackStatus,
-              createdAt: now,
-            }),
-          }),
-        ]);
-        return { ok: false, status: 400, error: failMsg };
-      }
-
-      // Cross-verify order amount & currency with Razorpay Test Orders API
-      const rpOrderCheck = await fetchRazorpayTestOrderStatus(orderId);
-      if (
-        !rpOrderCheck.ok ||
-        rpOrderCheck.order.currency !== "INR" ||
-        Number(rpOrderCheck.order.amount) !== expectedAttemptPaise
-      ) {
-        const orderErr = !rpOrderCheck.ok
-          ? rpOrderCheck.error
-          : "Razorpay order amount/currency mismatch against server record.";
-        return { ok: false, status: 400, error: orderErr };
-      }
-
       const totalAmount = Math.round(Number(mappedCurrent.total_amount));
-      const newAmountPaid = Math.min(totalAmount, currentPaid + expectedAttemptInr);
+      const newAmountPaid = Math.min(totalAmount, currentPaid + expectedAmountInr);
       const newRemainingBalance = Math.max(0, totalAmount - newAmountPaid);
       const nextStatus: PaymentStatus =
         newRemainingBalance === 0 ? "paid" : "partially_paid";
@@ -4471,9 +4894,12 @@ export async function verifyRazorpayPaymentForBooking(input: {
                 method: "PATCH",
                 requireWriteKey: true,
                 body: {
-                  razorpay_payment_id: paymentId,
+                  razorpay_payment_id: cfPaymentId,
                   status: "verified",
                   signature_verified: true,
+                  ...(cfMethodGroup && !attemptRow.payment_method
+                    ? { payment_method: cfMethodGroup }
+                    : {}),
                   failure_code: null,
                   failure_reason: null,
                   paid_at: now,
@@ -4487,7 +4913,7 @@ export async function verifyRazorpayPaymentForBooking(input: {
           requireWriteKey: true,
           body: {
             payment_status: nextStatus,
-            payment_provider: "razorpay_test",
+            payment_provider: "cashfree_sandbox",
             payment_plan:
               attemptPlan === "advance" || attemptPlan === "remaining_balance"
                 ? "advance"
@@ -4495,8 +4921,8 @@ export async function verifyRazorpayPaymentForBooking(input: {
             amount_paid: newAmountPaid,
             remaining_balance: newRemainingBalance,
             amount_payable_now: newRemainingBalance,
-            razorpay_order_id: orderId,
-            razorpay_payment_id: paymentId,
+            razorpay_order_id: cleanOrderId,
+            razorpay_payment_id: cfPaymentId,
             razorpay_signature_verified: true,
             paid_at: now,
             payment_failure_reason: null,
@@ -4510,7 +4936,7 @@ export async function verifyRazorpayPaymentForBooking(input: {
             bookingId: row.id,
             actorType: "system",
             eventType: "payment_updated",
-            summary: `Razorpay test payment ${paymentId} (${attemptPlan}) verified for ₹${expectedAttemptInr.toLocaleString("en-IN")}. Remaining balance: ₹${newRemainingBalance.toLocaleString("en-IN")}.`,
+            summary: `Cashfree Sandbox payment ${cfPaymentId || cleanOrderId} (${attemptPlan}) verified for ₹${expectedAmountInr.toLocaleString("en-IN")}. Remaining balance: ₹${newRemainingBalance.toLocaleString("en-IN")}.`,
             previousStatus: row.payment_status,
             newStatus: nextStatus,
             createdAt: now,
@@ -4521,23 +4947,22 @@ export async function verifyRazorpayPaymentForBooking(input: {
       const updatedAttempt: PaymentTransactionRecord | null = attemptRow
         ? {
             ...attemptRow,
-            razorpay_payment_id: paymentId,
+            payment_id: cfPaymentId,
             status: "verified",
-            signature_verified: true,
+            payment_verified: true,
             failure_code: null,
             failure_reason: null,
             paid_at: now,
             updated_at: now,
           }
         : null;
-      const updatedPayments = updatedAttempt
-        ? bookingPayments.map((p) => (p.id === updatedAttempt.id ? updatedAttempt : p))
-        : bookingPayments;
       const updatedBooking: BookingRecord = {
         ...mappedCurrent,
-        payments: updatedPayments,
+        payments: updatedAttempt
+          ? mappedPayments.map((p) => (p.id === updatedAttempt.id ? updatedAttempt : p))
+          : mappedPayments,
         payment_status: nextStatus,
-        payment_provider: "razorpay_test",
+        payment_provider: "cashfree_sandbox",
         payment_plan:
           attemptPlan === "advance" || attemptPlan === "remaining_balance"
             ? "advance"
@@ -4545,124 +4970,257 @@ export async function verifyRazorpayPaymentForBooking(input: {
         amount_paid: newAmountPaid,
         remaining_balance: newRemainingBalance,
         amount_payable_now: newRemainingBalance,
-        razorpay_order_id: orderId,
-        razorpay_payment_id: paymentId,
-        razorpay_signature_verified: true,
+        gateway_order_id: cleanOrderId,
+        gateway_payment_id: cfPaymentId,
+        payment_verified: true,
         paid_at: now,
         payment_failure_reason: null,
         updated_at: now,
       };
-      return { ok: true, idempotent: false, booking: updatedBooking, payment: updatedAttempt };
+
+      return {
+        ok: true,
+        verified: true,
+        idempotent: false,
+        outcome: "success",
+        bookingId: row.id,
+        bookingReference: row.booking_reference,
+        orderId: cleanOrderId,
+        paymentId: cfPaymentId,
+        paymentMethod: attemptRow?.payment_method || cfMethodGroup,
+        booking: updatedBooking,
+        payment: updatedAttempt,
+      };
     }
+
+    // Payment failed, dropped, or incomplete at Cashfree Sandbox
+    const currentPaid = Math.max(0, Math.round(Number(mappedCurrent.amount_paid) || 0));
+    const outcomeType: "failed" | "cancelled" =
+      cfAttemptStatus === "FAILED" ? "failed" : isCancelledAttempt ? "cancelled" : "failed";
+    const attemptStatus: PaymentAttemptStatus =
+      outcomeType === "cancelled" ? "cancelled" : "failed";
+    const preservedStatus: PaymentStatus =
+      currentPaid > 0 ? "partially_paid" : outcomeType === "cancelled" ? "pending" : "failed";
+    const failureReason =
+      sanitizeText(
+        latestAttempt?.error_details?.error_description ||
+          latestAttempt?.payment_message ||
+          "",
+        300
+      ) ||
+      (outcomeType === "cancelled"
+        ? "Customer exited or did not finish payment in Cashfree Sandbox checkout."
+        : `Cashfree Sandbox payment status: ${cfAttemptStatus || cfOrderStatus || "FAILED"}.`);
+
+    await Promise.all([
+      attemptRow
+        ? supabaseRest(
+            `booking_payments?id=eq.${encodeURIComponent(attemptRow.id)}`,
+            {
+              method: "PATCH",
+              requireWriteKey: true,
+              body: {
+                razorpay_payment_id: cfPaymentId,
+                status: attemptStatus,
+                signature_verified: true,
+                failure_code:
+                  sanitizeText(
+                    latestAttempt?.error_details?.error_code ||
+                      cfAttemptStatus ||
+                      cfOrderStatus,
+                    60
+                  ) || "CASHFREE_FAILED",
+                failure_reason: failureReason,
+                updated_at: now,
+              },
+            }
+          )
+        : Promise.resolve(),
+      !isBookingFullyPaid(row.payment_status)
+        ? supabaseRest(`bookings?id=eq.${encodeURIComponent(row.id)}`, {
+            method: "PATCH",
+            requireWriteKey: true,
+            body: {
+              payment_status: preservedStatus,
+              payment_provider: "cashfree_sandbox",
+              razorpay_order_id: cleanOrderId,
+              razorpay_payment_id: cfPaymentId || row.razorpay_payment_id || null,
+              payment_failure_reason: failureReason,
+              updated_at: now,
+            },
+          })
+        : Promise.resolve(),
+      supabaseRest("booking_events", {
+        method: "POST",
+        requireWriteKey: true,
+        body: createBookingEvent({
+          bookingId: row.id,
+          actorType: "system",
+          eventType: "payment_updated",
+          summary: `Cashfree Sandbox ${attemptStatus} for order ${cleanOrderId}: ${failureReason}`,
+          previousStatus: row.payment_status,
+          newStatus: preservedStatus,
+          createdAt: now,
+        }),
+      }),
+    ]);
+
+    return {
+      ok: true,
+      verified: false,
+      idempotent: false,
+      outcome: outcomeType,
+      bookingId: row.id,
+      bookingReference: row.booking_reference,
+      orderId: cleanOrderId,
+      paymentId: cfPaymentId,
+      reason: failureReason,
+      booking: {
+        ...mappedCurrent,
+        payment_status: preservedStatus,
+        payment_provider: "cashfree_sandbox",
+        gateway_order_id: cleanOrderId,
+        payment_failure_reason: failureReason,
+      },
+      payment: attemptRow,
+    };
   }
 
   return withStoreLock(async () => {
     const store = await readLocalStore();
-    const idx = store.bookings.findIndex((b) => b.id === input.bookingId);
+    const paymentsList = store.payments || [];
+    const attemptIdx = paymentsList.findIndex((p) => p.order_id === cleanOrderId);
+    const attemptRow = attemptIdx >= 0 ? paymentsList[attemptIdx] : null;
+    const resolvedBookingId = attemptRow?.booking_id || bookingHint;
+    const idx = store.bookings.findIndex((b) => b.id === resolvedBookingId);
     if (idx === -1) {
-      return { ok: false, status: 404, error: "Booking not found." };
+      return {
+        ok: false,
+        status: 404,
+        orderId: cleanOrderId,
+        error: "Booking not found for Cashfree order.",
+      };
     }
 
     const found = store.bookings[idx];
-    const sessionAuthorized = found.visitor_id === input.visitorId;
-    const tokenAuthorized = verifyAccessToken(input.accessToken, found.access_token_hash);
-    if (!sessionAuthorized && !tokenAuthorized) {
-      return { ok: false, status: 403, error: "Access denied for this booking payment." };
+    if (
+      input.requireOwnershipCheck &&
+      !isBookingOwner(found, {
+        visitorId: input.visitorId || "",
+        userId: input.userId,
+        accessToken: input.accessToken,
+      })
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        bookingId: found.id,
+        orderId: cleanOrderId,
+        error: "Access denied for this booking payment.",
+      };
     }
 
-    const paymentsList = store.payments || [];
-    const attemptIdx = paymentsList.findIndex(
-      (p) => p.booking_id === found.id && p.razorpay_order_id === orderId
-    );
-    const attemptRow = attemptIdx >= 0 ? paymentsList[attemptIdx] : null;
+    if (!attemptRow && found.gateway_order_id !== cleanOrderId) {
+      return {
+        ok: false,
+        status: 400,
+        bookingId: found.id,
+        orderId: cleanOrderId,
+        error: "Cashfree order ID does not belong to this booking.",
+      };
+    }
 
-    if (attemptRow?.status === "verified" && attemptRow.razorpay_payment_id === paymentId) {
-      const allForBooking = paymentsList
-        .filter((p) => p.booking_id === found.id)
-        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const allForBooking = paymentsList
+      .filter((p) => p.booking_id === found.id)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+
+    if (attemptRow?.status === "verified") {
       return {
         ok: true,
+        verified: true,
         idempotent: true,
+        outcome: "success",
+        bookingId: found.id,
+        bookingReference: found.booking_reference,
+        orderId: cleanOrderId,
+        paymentId: attemptRow.payment_id || cfPaymentId,
+        paymentMethod: attemptRow.payment_method || cfMethodGroup,
         booking: { ...stripSensitiveBookingFields(found), payments: allForBooking },
         payment: attemptRow,
       };
     }
 
-    if (isBookingFullyPaid(found.payment_status)) {
-      if (found.razorpay_order_id === orderId && found.razorpay_payment_id === paymentId) {
-        const allForBooking = paymentsList
-          .filter((p) => p.booking_id === found.id)
-          .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const expectedAmountInr = attemptRow
+      ? Math.round(Number(attemptRow.amount_inr))
+      : Math.round(Number(found.amount_payable_now || found.total_amount));
+
+    if (
+      (cfOrder.order_currency || "INR").toUpperCase() !== "INR" ||
+      Math.abs(Number(cfOrder.order_amount) - expectedAmountInr) > 0.01
+    ) {
+      const mismatchReason = `Cashfree order amount (${cfOrder.order_amount} ${cfOrder.order_currency}) mismatched server booking amount (₹${expectedAmountInr}).`;
+      if (attemptIdx >= 0) {
+        paymentsList[attemptIdx] = {
+          ...paymentsList[attemptIdx],
+          status: "failed",
+          payment_verified: false,
+          failure_code: "AMOUNT_MISMATCH",
+          failure_reason: mismatchReason,
+          updated_at: now,
+        };
+        store.payments = paymentsList;
+        await writeLocalStore(store);
+      }
+      return {
+        ok: false,
+        status: 400,
+        bookingId: found.id,
+        orderId: cleanOrderId,
+        error: mismatchReason,
+      };
+    }
+
+    if (isPaidOrder) {
+      if (isBookingFullyPaid(found.payment_status)) {
         return {
           ok: true,
+          verified: true,
           idempotent: true,
+          outcome: "success",
+          bookingId: found.id,
+          bookingReference: found.booking_reference,
+          orderId: cleanOrderId,
+          paymentId: cfPaymentId,
+          paymentMethod: attemptRow?.payment_method || cfMethodGroup,
           booking: { ...stripSensitiveBookingFields(found), payments: allForBooking },
           payment: attemptRow,
         };
       }
-      return {
-        ok: false,
-        status: 409,
-        error: "This booking has already been paid in full.",
-      };
-    }
 
-    if (found.booking_status === "cancelled" || found.booking_status === "rejected") {
-      return {
-        ok: false,
-        status: 400,
-        error: "Cancelled or rejected bookings cannot be paid.",
-      };
-    }
+      const attemptPlan: PaymentAttemptPlan =
+        attemptRow?.payment_plan || found.payment_plan || "full";
+      const currentPaid = Math.max(0, Math.round(Number(found.amount_paid) || 0));
+      const totalAmount = Math.round(Number(found.total_amount));
+      const newAmountPaid = Math.min(totalAmount, currentPaid + expectedAmountInr);
+      const newRemainingBalance = Math.max(0, totalAmount - newAmountPaid);
+      const nextStatus: PaymentStatus =
+        newRemainingBalance === 0 ? "paid" : "partially_paid";
 
-    if (!attemptRow && found.razorpay_order_id !== orderId) {
-      return {
-        ok: false,
-        status: 400,
-        error: "Order ID does not belong to this booking.",
-      };
-    }
-
-    const linkedQuotation =
-      found.booking_type === "custom_trip" && found.quotation_id
-        ? store.quotations.find((q) => q.id === found.quotation_id) || null
-        : null;
-    const mappedCurrent = stripSensitiveBookingFields(found);
-    const attemptPlan: PaymentAttemptPlan =
-      attemptRow?.payment_plan || mappedCurrent.payment_plan || "full";
-    const eligible = validateBookingPaymentEligibility(
-      mappedCurrent,
-      linkedQuotation,
-      attemptPlan
-    );
-    if (!eligible.ok) {
-      return eligible;
-    }
-
-    const expectedAttemptInr = attemptRow
-      ? Math.round(Number(attemptRow.amount_inr))
-      : eligible.amountInr;
-    const expectedAttemptPaise = attemptRow
-      ? Number(attemptRow.amount_paise)
-      : eligible.amountPaise;
-
-    const now = new Date().toISOString();
-    const currentPaid = Math.max(0, Math.round(Number(mappedCurrent.amount_paid) || 0));
-    const signatureValid = verifyRazorpayPaymentSignature({
-      orderId,
-      paymentId,
-      signature,
-      keySecret: creds.keySecret,
-    });
-
-    if (!signatureValid) {
-      const failMsg = "Razorpay HMAC-SHA256 payment signature verification failed.";
       const prevStatus = found.payment_status;
-      const fallbackStatus: PaymentStatus = currentPaid > 0 ? "partially_paid" : "failed";
-      found.payment_status = fallbackStatus;
-      found.razorpay_payment_id = paymentId;
-      found.razorpay_signature_verified = false;
-      found.payment_failure_reason = failMsg;
+      found.payment_status = nextStatus;
+      found.payment_provider = "cashfree_sandbox";
+      found.payment_plan =
+        attemptPlan === "advance" || attemptPlan === "remaining_balance"
+          ? "advance"
+          : "full";
+      found.amount_paid = newAmountPaid;
+      found.remaining_balance = newRemainingBalance;
+      found.amount_payable_now = newRemainingBalance;
+      found.gateway_order_id = cleanOrderId;
+      found.gateway_payment_id = cfPaymentId;
+      found.payment_verified = true;
+      found.paid_at = now;
+      found.payment_failure_reason = null;
       found.updated_at = now;
       found.history = [
         ...(found.history || []),
@@ -4670,62 +5228,73 @@ export async function verifyRazorpayPaymentForBooking(input: {
           bookingId: found.id,
           actorType: "system",
           eventType: "payment_updated",
-          summary: failMsg,
+          summary: `Cashfree Sandbox payment ${cfPaymentId || cleanOrderId} (${attemptPlan}) verified for ₹${expectedAmountInr.toLocaleString("en-IN")}. Remaining balance: ₹${newRemainingBalance.toLocaleString("en-IN")}.`,
           previousStatus: prevStatus,
-          newStatus: fallbackStatus,
+          newStatus: nextStatus,
           createdAt: now,
         }),
       ];
       store.bookings[idx] = found;
+
+      let updatedAttempt = attemptRow;
       if (attemptIdx >= 0) {
-        paymentsList[attemptIdx] = {
+        updatedAttempt = {
           ...paymentsList[attemptIdx],
-          razorpay_payment_id: paymentId,
-          status: "failed",
-          signature_verified: false,
-          failure_code: "SIGNATURE_MISMATCH",
-          failure_reason: failMsg,
+          payment_id: cfPaymentId,
+          status: "verified",
+          payment_verified: true,
+          failure_code: null,
+          failure_reason: null,
+          paid_at: now,
           updated_at: now,
         };
+        paymentsList[attemptIdx] = updatedAttempt;
       }
       store.payments = paymentsList;
       await writeLocalStore(store);
-      return { ok: false, status: 400, error: failMsg };
+
+      const refreshedPayments = paymentsList
+        .filter((p) => p.booking_id === found.id)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      return {
+        ok: true,
+        verified: true,
+        idempotent: false,
+        outcome: "success",
+        bookingId: found.id,
+        bookingReference: found.booking_reference,
+        orderId: cleanOrderId,
+        paymentId: cfPaymentId,
+        paymentMethod: attemptRow?.payment_method || cfMethodGroup,
+        booking: { ...stripSensitiveBookingFields(found), payments: refreshedPayments },
+        payment: updatedAttempt,
+      };
     }
 
-    const rpOrderCheck = await fetchRazorpayTestOrderStatus(orderId);
-    if (
-      !rpOrderCheck.ok ||
-      rpOrderCheck.order.currency !== "INR" ||
-      Number(rpOrderCheck.order.amount) !== expectedAttemptPaise
-    ) {
-      const orderErr = !rpOrderCheck.ok
-        ? rpOrderCheck.error
-        : "Razorpay order amount/currency mismatch against server record.";
-      return { ok: false, status: 400, error: orderErr };
-    }
-
-    const totalAmount = Math.round(Number(mappedCurrent.total_amount));
-    const newAmountPaid = Math.min(totalAmount, currentPaid + expectedAttemptInr);
-    const newRemainingBalance = Math.max(0, totalAmount - newAmountPaid);
-    const nextStatus: PaymentStatus =
-      newRemainingBalance === 0 ? "paid" : "partially_paid";
+    const currentPaid = Math.max(0, Math.round(Number(found.amount_paid) || 0));
+    const outcomeType: "failed" | "cancelled" =
+      cfAttemptStatus === "FAILED" ? "failed" : isCancelledAttempt ? "cancelled" : "failed";
+    const attemptStatus: PaymentAttemptStatus =
+      outcomeType === "cancelled" ? "cancelled" : "failed";
+    const preservedStatus: PaymentStatus =
+      currentPaid > 0 ? "partially_paid" : outcomeType === "cancelled" ? "pending" : "failed";
+    const failureReason =
+      sanitizeText(
+        latestAttempt?.error_details?.error_description ||
+          latestAttempt?.payment_message ||
+          "",
+        300
+      ) ||
+      (outcomeType === "cancelled"
+        ? "Customer exited or did not finish payment in Cashfree Sandbox checkout."
+        : `Cashfree Sandbox payment status: ${cfAttemptStatus || cfOrderStatus || "FAILED"}.`);
 
     const prevStatus = found.payment_status;
-    found.payment_status = nextStatus;
-    found.payment_provider = "razorpay_test";
-    found.payment_plan =
-      attemptPlan === "advance" || attemptPlan === "remaining_balance"
-        ? "advance"
-        : "full";
-    found.amount_paid = newAmountPaid;
-    found.remaining_balance = newRemainingBalance;
-    found.amount_payable_now = newRemainingBalance;
-    found.razorpay_order_id = orderId;
-    found.razorpay_payment_id = paymentId;
-    found.razorpay_signature_verified = true;
-    found.paid_at = now;
-    found.payment_failure_reason = null;
+    found.payment_status = preservedStatus;
+    found.payment_provider = "cashfree_sandbox";
+    found.gateway_order_id = cleanOrderId;
+    if (cfPaymentId) found.gateway_payment_id = cfPaymentId;
+    found.payment_failure_reason = failureReason;
     found.updated_at = now;
     found.history = [
       ...(found.history || []),
@@ -4733,24 +5302,27 @@ export async function verifyRazorpayPaymentForBooking(input: {
         bookingId: found.id,
         actorType: "system",
         eventType: "payment_updated",
-        summary: `Razorpay test payment ${paymentId} (${attemptPlan}) verified for ₹${expectedAttemptInr.toLocaleString("en-IN")}. Remaining balance: ₹${newRemainingBalance.toLocaleString("en-IN")}.`,
+        summary: `Cashfree Sandbox ${attemptStatus} for order ${cleanOrderId}: ${failureReason}`,
         previousStatus: prevStatus,
-        newStatus: nextStatus,
+        newStatus: preservedStatus,
         createdAt: now,
       }),
     ];
     store.bookings[idx] = found;
 
-    let updatedAttempt: PaymentTransactionRecord | null = attemptRow;
+    let updatedAttempt = attemptRow;
     if (attemptIdx >= 0) {
       updatedAttempt = {
         ...paymentsList[attemptIdx],
-        razorpay_payment_id: paymentId,
-        status: "verified",
-        signature_verified: true,
-        failure_code: null,
-        failure_reason: null,
-        paid_at: now,
+        payment_id: cfPaymentId,
+        status: attemptStatus,
+        payment_verified: true,
+        failure_code:
+          sanitizeText(
+            latestAttempt?.error_details?.error_code || cfAttemptStatus || cfOrderStatus,
+            60
+          ) || "CASHFREE_FAILED",
+        failure_reason: failureReason,
         updated_at: now,
       };
       paymentsList[attemptIdx] = updatedAttempt;
@@ -4758,749 +5330,113 @@ export async function verifyRazorpayPaymentForBooking(input: {
     store.payments = paymentsList;
     await writeLocalStore(store);
 
-    const allForBooking = paymentsList
+    const refreshedPayments = paymentsList
       .filter((p) => p.booking_id === found.id)
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
     return {
       ok: true,
+      verified: false,
       idempotent: false,
-      booking: { ...stripSensitiveBookingFields(found), payments: allForBooking },
+      outcome: outcomeType,
+      bookingId: found.id,
+      bookingReference: found.booking_reference,
+      orderId: cleanOrderId,
+      paymentId: cfPaymentId,
+      reason: failureReason,
+      booking: { ...stripSensitiveBookingFields(found), payments: refreshedPayments },
       payment: updatedAttempt,
     };
   });
 }
 
-export async function recordRazorpayPaymentOutcomeForBooking(input: {
-  bookingId: string;
-  razorpayOrderId: string;
-  razorpayPaymentId?: string;
-  outcome: "failed" | "cancelled";
-  failureCode?: string;
-  failureReason?: string;
-  visitorId: string;
-  accessToken?: string | null;
-}): Promise<
-  | { ok: true; booking: BookingRecord; payment: PaymentTransactionRecord | null }
-  | { ok: false; status: number; error: string }
-> {
-  if (!isValidUuid(input.bookingId)) {
-    return { ok: false, status: 400, error: "Invalid booking identifier." };
-  }
-
-  const orderId = sanitizeText(input.razorpayOrderId, 80);
-  if (!orderId) {
-    return { ok: false, status: 400, error: "razorpay_order_id is required." };
-  }
-
-  const cleanPaymentId = input.razorpayPaymentId
-    ? sanitizeText(input.razorpayPaymentId, 80)
-    : null;
-  const cleanCode = input.failureCode ? sanitizeText(input.failureCode, 60) : null;
-  const cleanReason =
-    sanitizeText(input.failureReason || "", 300) ||
-    (input.outcome === "cancelled"
-      ? "Customer cancelled Razorpay test checkout."
-      : "Payment attempt failed at Razorpay test gateway.");
-  const nextAttemptStatus: PaymentAttemptStatus =
-    input.outcome === "cancelled" ? "cancelled" : "failed";
-  const nextBookingPaymentStatus: PaymentStatus =
-    input.outcome === "cancelled" ? "pending" : "failed";
-
-  if (isSupabaseWriteConfigured()) {
-    const [bRes, pRes] = await Promise.all([
-      supabaseRest<DbBookingRow[]>(
-        `bookings?id=eq.${encodeURIComponent(input.bookingId)}&select=*`,
-        { requireWriteKey: true }
-      ),
-      supabaseRest<PaymentTransactionRecord[]>(
-        `booking_payments?booking_id=eq.${encodeURIComponent(input.bookingId)}&razorpay_order_id=eq.${encodeURIComponent(orderId)}&select=*`,
-        { requireWriteKey: true }
-      ),
-    ]);
-
-    if (bRes.ok && Array.isArray(bRes.data)) {
-      if (bRes.data.length === 0) {
-        return { ok: false, status: 404, error: "Booking not found." };
-      }
-      const row = bRes.data[0];
-      const sessionAuthorized = row.visitor_id === input.visitorId;
-      const tokenAuthorized = verifyAccessToken(input.accessToken, row.access_token_hash);
-      if (!sessionAuthorized && !tokenAuthorized) {
-        return { ok: false, status: 403, error: "Access denied for this booking." };
-      }
-      if (isBookingFullyPaid(row.payment_status)) {
-        return { ok: false, status: 409, error: "Booking payment is already paid in full." };
-      }
-      const attemptRow = pRes.data?.[0] || null;
-      if (!attemptRow && row.razorpay_order_id !== orderId) {
-        return { ok: false, status: 400, error: "Order ID does not belong to this booking." };
-      }
-
-      const mappedCurrent = mapDbBookingToRecord(row);
-      const preservedNextStatus: PaymentStatus =
-        Number(mappedCurrent.amount_paid || 0) > 0
-          ? "partially_paid"
-          : nextBookingPaymentStatus;
-
-      const now = new Date().toISOString();
-      await Promise.all([
-        attemptRow
-          ? supabaseRest(
-              `booking_payments?id=eq.${encodeURIComponent(attemptRow.id)}`,
-              {
-                method: "PATCH",
-                requireWriteKey: true,
-                body: {
-                  razorpay_payment_id: cleanPaymentId || attemptRow.razorpay_payment_id || null,
-                  status: nextAttemptStatus,
-                  signature_verified: false,
-                  failure_code: cleanCode,
-                  failure_reason: cleanReason,
-                  updated_at: now,
-                },
-              }
-            )
-          : Promise.resolve(),
-        supabaseRest(`bookings?id=eq.${encodeURIComponent(row.id)}`, {
-          method: "PATCH",
-          requireWriteKey: true,
-          body: {
-            payment_status: preservedNextStatus,
-            razorpay_payment_id: cleanPaymentId || row.razorpay_payment_id || null,
-            payment_failure_reason: cleanReason,
-            updated_at: now,
-          },
-        }),
-        supabaseRest("booking_events", {
-          method: "POST",
-          requireWriteKey: true,
-          body: createBookingEvent({
-            bookingId: row.id,
-            actorType: "customer",
-            eventType: "payment_updated",
-            summary: `${nextAttemptStatus === "cancelled" ? "Checkout cancelled" : "Payment failed"} for order ${orderId}: ${cleanReason}`,
-            previousStatus: row.payment_status,
-            newStatus: preservedNextStatus,
-            createdAt: now,
-          }),
-        }),
-      ]);
-
-      const updatedAttempt = attemptRow
-        ? {
-            ...attemptRow,
-            razorpay_payment_id: cleanPaymentId || attemptRow.razorpay_payment_id || null,
-            status: nextAttemptStatus,
-            signature_verified: false,
-            failure_code: cleanCode,
-            failure_reason: cleanReason,
-            updated_at: now,
-          }
-        : null;
-      return {
-        ok: true,
-        booking: {
-          ...mappedCurrent,
-          payments: updatedAttempt ? [updatedAttempt] : [],
-          payment_status: preservedNextStatus,
-          razorpay_payment_id: cleanPaymentId || row.razorpay_payment_id || null,
-          payment_failure_reason: cleanReason,
-          updated_at: now,
-        },
-        payment: updatedAttempt,
-      };
-    }
-  }
-
-  return withStoreLock(async () => {
-    const store = await readLocalStore();
-    const idx = store.bookings.findIndex((b) => b.id === input.bookingId);
-    if (idx === -1) {
-      return { ok: false, status: 404, error: "Booking not found." };
-    }
-    const found = store.bookings[idx];
-    const sessionAuthorized = found.visitor_id === input.visitorId;
-    const tokenAuthorized = verifyAccessToken(input.accessToken, found.access_token_hash);
-    if (!sessionAuthorized && !tokenAuthorized) {
-      return { ok: false, status: 403, error: "Access denied for this booking." };
-    }
-    if (isBookingFullyPaid(found.payment_status)) {
-      return { ok: false, status: 409, error: "Booking payment is already paid in full." };
-    }
-
-    const paymentsList = store.payments || [];
-    const attemptIdx = paymentsList.findIndex(
-      (p) => p.booking_id === found.id && p.razorpay_order_id === orderId
-    );
-    const attemptRow = attemptIdx >= 0 ? paymentsList[attemptIdx] : null;
-    if (!attemptRow && found.razorpay_order_id !== orderId) {
-      return { ok: false, status: 400, error: "Order ID does not belong to this booking." };
-    }
-
-    const mappedCurrent = stripSensitiveBookingFields(found);
-    const preservedNextStatus: PaymentStatus =
-      Number(mappedCurrent.amount_paid || 0) > 0
-        ? "partially_paid"
-        : nextBookingPaymentStatus;
-
-    const now = new Date().toISOString();
-    const prevStatus = found.payment_status;
-    found.payment_status = preservedNextStatus;
-    if (cleanPaymentId) found.razorpay_payment_id = cleanPaymentId;
-    found.payment_failure_reason = cleanReason;
-    found.updated_at = now;
-    found.history = [
-      ...(found.history || []),
-      createBookingEvent({
-        bookingId: found.id,
-        actorType: "customer",
-        eventType: "payment_updated",
-        summary: `${nextAttemptStatus === "cancelled" ? "Checkout cancelled" : "Payment failed"} for order ${orderId}: ${cleanReason}`,
-        previousStatus: prevStatus,
-        newStatus: preservedNextStatus,
-        createdAt: now,
-      }),
-    ];
-    store.bookings[idx] = found;
-
-    let updatedAttempt: PaymentTransactionRecord | null = attemptRow;
-    if (attemptIdx >= 0) {
-      updatedAttempt = {
-        ...paymentsList[attemptIdx],
-        razorpay_payment_id: cleanPaymentId || paymentsList[attemptIdx].razorpay_payment_id || null,
-        status: nextAttemptStatus,
-        signature_verified: false,
-        failure_code: cleanCode,
-        failure_reason: cleanReason,
-        updated_at: now,
-      };
-      paymentsList[attemptIdx] = updatedAttempt;
-    }
-    store.payments = paymentsList;
-    await writeLocalStore(store);
-
-    const allForBooking = paymentsList
-      .filter((p) => p.booking_id === found.id)
-      .sort((a, b) => b.created_at.localeCompare(a.created_at));
-    return {
-      ok: true,
-      booking: { ...stripSensitiveBookingFields(found), payments: allForBooking },
-      payment: updatedAttempt,
-    };
-  });
-}
-
-
-interface RazorpayWebhookPayload {
-  event?: string;
-  created_at?: number;
-  payload?: {
-    payment?: {
-      entity?: {
-        id?: string;
-        order_id?: string;
-        amount?: number;
-        currency?: string;
-        status?: string;
-        error_code?: string;
-        error_description?: string;
-        error_reason?: string;
-      };
-    };
+interface CashfreeWebhookPayload {
+  type?: string;
+  event_time?: string;
+  data?: {
     order?: {
-      entity?: {
-        id?: string;
-        amount?: number;
-        amount_paid?: number;
-        currency?: string;
-        status?: string;
-      };
+      order_id?: string;
+      order_amount?: number;
+      order_currency?: string;
+    };
+    payment?: {
+      cf_payment_id?: string | number;
+      payment_status?: string;
     };
   };
 }
 
-export async function processRazorpayWebhookEvent(input: {
+export async function processCashfreeWebhookEvent(input: {
   rawBody: string;
   signature: string;
-  eventIdHeader?: string | null;
+  timestamp: string;
 }): Promise<
   | {
       ok: true;
-      duplicate: boolean;
-      eventKey: string;
+      idempotent: boolean;
       eventType: string;
-      processingStatus: "processed" | "ignored";
+      orderId: string;
+      outcome: "success" | "failed" | "cancelled";
+      bookingId: string;
     }
   | { ok: false; status: number; code?: string; error: string }
 > {
-  const webhookCreds = getRazorpayWebhookSecret();
-  if (!webhookCreds.ok) {
-    return webhookCreds;
+  const creds = getCashfreeSandboxCredentials();
+  if (!creds.ok) {
+    return creds;
   }
 
-  // Enforce Test Mode credentials guard as well if configured
-  const rpKeyId = (process.env.RAZORPAY_KEY_ID || "").trim();
-  if (rpKeyId && !rpKeyId.startsWith("rzp_test_")) {
-    return {
-      ok: false,
-      status: 403,
-      code: "LIVE_MODE_DISABLED",
-      error: "Live Razorpay mode is disabled; webhooks accept Test Mode only.",
-    };
-  }
-
-  const signatureValid = verifyRazorpayWebhookSignature({
+  const signatureValid = verifyCashfreeWebhookSignature({
     rawBody: input.rawBody,
     signature: input.signature,
-    webhookSecret: webhookCreds.secret,
+    timestamp: input.timestamp,
+    secretKey: creds.secretKey,
   });
+
   if (!signatureValid) {
     return {
       ok: false,
       status: 401,
-      error: "Invalid Razorpay webhook signature.",
+      error: "Invalid Cashfree webhook signature.",
     };
   }
 
-  let parsed: RazorpayWebhookPayload;
+  let parsed: CashfreeWebhookPayload;
   try {
-    parsed = JSON.parse(input.rawBody) as RazorpayWebhookPayload;
+    parsed = JSON.parse(input.rawBody) as CashfreeWebhookPayload;
   } catch {
-    return { ok: false, status: 400, error: "Invalid webhook JSON payload." };
+    return { ok: false, status: 400, error: "Invalid Cashfree webhook JSON payload." };
   }
 
-  const eventType = sanitizeText(parsed.event || "unknown", 80);
-  const paymentEntity = parsed.payload?.payment?.entity;
-  const orderEntity = parsed.payload?.order?.entity;
-  const orderId = sanitizeText(paymentEntity?.order_id || orderEntity?.id || "", 80);
-  const paymentId = sanitizeText(paymentEntity?.id || "", 80);
-  const payloadHash = crypto.createHash("sha256").update(input.rawBody).digest("hex");
-  const cleanEventIdHeader = sanitizeText(input.eventIdHeader || "", 120);
-  const eventKey =
-    cleanEventIdHeader ||
-    `${eventType}:${orderId || "none"}:${paymentId || "none"}:${payloadHash.slice(0, 20)}`;
-
-  if (isSupabaseWriteConfigured()) {
-    const existingEventRes = await supabaseRest<RazorpayWebhookEventRecord[]>(
-      `razorpay_webhook_events?event_key=eq.${encodeURIComponent(eventKey)}&select=*`,
-      { requireWriteKey: true }
-    );
-    if (
-      existingEventRes.ok &&
-      Array.isArray(existingEventRes.data) &&
-      existingEventRes.data.length > 0
-    ) {
-      return {
-        ok: true,
-        duplicate: true,
-        eventKey,
-        eventType,
-        processingStatus: "ignored",
-      };
-    }
-
-    const now = new Date().toISOString();
-    let processingStatus: "processed" | "ignored" = "ignored";
-    let matchedBookingId: string | null = null;
-
-    if (
-      orderId &&
-      (eventType === "payment.captured" ||
-        eventType === "order.paid" ||
-        eventType === "payment.failed")
-    ) {
-      const pRes = await supabaseRest<PaymentTransactionRecord[]>(
-        `booking_payments?razorpay_order_id=eq.${encodeURIComponent(orderId)}&select=*`,
-        { requireWriteKey: true }
-      );
-      const attemptRow = pRes.data?.[0] || null;
-      const bRes = await supabaseRest<DbBookingRow[]>(
-        attemptRow
-          ? `bookings?id=eq.${encodeURIComponent(attemptRow.booking_id)}&select=*`
-          : `bookings?razorpay_order_id=eq.${encodeURIComponent(orderId)}&select=*`,
-        { requireWriteKey: true }
-      );
-      const row = bRes.data?.[0] || null;
-
-      if (row) {
-        matchedBookingId = row.id;
-        const expectedPaise = Math.round(Number(row.total_amount) * 100);
-        const eventAmount =
-          paymentEntity?.amount ?? orderEntity?.amount_paid ?? orderEntity?.amount ?? expectedPaise;
-        const eventCurrency = paymentEntity?.currency || orderEntity?.currency || "INR";
-
-        if (eventType === "payment.captured" || eventType === "order.paid") {
-          let linkedQuotation: TripQuotation | null = null;
-          if (row.booking_type === "custom_trip" && row.quotation_id) {
-            const qRes = await supabaseRest<TripQuotation[]>(
-              `trip_quotations?id=eq.${encodeURIComponent(row.quotation_id)}&select=*`,
-              { requireWriteKey: true }
-            );
-            linkedQuotation = qRes.data?.[0] || null;
-          }
-
-          const mappedCurrent = mapDbBookingToRecord(row, attemptRow ? [attemptRow] : []);
-          const attemptPlan: PaymentAttemptPlan =
-            attemptRow?.payment_plan || mappedCurrent.payment_plan || "full";
-          const eligible = validateBookingPaymentEligibility(
-            mappedCurrent,
-            linkedQuotation,
-            attemptPlan
-          );
-          const expectedAttemptInr = attemptRow
-            ? Math.round(Number(attemptRow.amount_inr))
-            : eligible.ok
-              ? eligible.amountInr
-              : Math.round(Number(row.total_amount));
-          const expectedAttemptPaise = attemptRow
-            ? Number(attemptRow.amount_paise)
-            : expectedAttemptInr * 100;
-          const amountMatches =
-            eventCurrency === "INR" && Number(eventAmount) === expectedAttemptPaise;
-
-          if ((eligible.ok || isBookingFullyPaid(row.payment_status)) && amountMatches) {
-            if (!isBookingFullyPaid(row.payment_status) && attemptRow?.status !== "verified") {
-              const totalAmount = Math.round(Number(mappedCurrent.total_amount));
-              const currentPaid = Math.max(0, Math.round(Number(mappedCurrent.amount_paid) || 0));
-              const newAmountPaid = Math.min(totalAmount, currentPaid + expectedAttemptInr);
-              const newRemainingBalance = Math.max(0, totalAmount - newAmountPaid);
-              const nextStatus: PaymentStatus =
-                newRemainingBalance === 0 ? "paid" : "partially_paid";
-
-              await Promise.all([
-                attemptRow
-                  ? supabaseRest(
-                      `booking_payments?id=eq.${encodeURIComponent(attemptRow.id)}`,
-                      {
-                        method: "PATCH",
-                        requireWriteKey: true,
-                        body: {
-                          razorpay_payment_id: paymentId || attemptRow.razorpay_payment_id || null,
-                          status: "verified",
-                          signature_verified: true,
-                          failure_code: null,
-                          failure_reason: null,
-                          paid_at: now,
-                          updated_at: now,
-                        },
-                      }
-                    )
-                  : Promise.resolve(),
-                supabaseRest(`bookings?id=eq.${encodeURIComponent(row.id)}`, {
-                  method: "PATCH",
-                  requireWriteKey: true,
-                  body: {
-                    payment_status: nextStatus,
-                    payment_provider: "razorpay_test",
-                    payment_plan:
-                      attemptPlan === "advance" || attemptPlan === "remaining_balance"
-                        ? "advance"
-                        : "full",
-                    amount_paid: newAmountPaid,
-                    remaining_balance: newRemainingBalance,
-                    amount_payable_now: newRemainingBalance,
-                    razorpay_order_id: orderId,
-                    razorpay_payment_id: paymentId || row.razorpay_payment_id || null,
-                    razorpay_signature_verified: true,
-                    paid_at: now,
-                    payment_failure_reason: null,
-                    updated_at: now,
-                  },
-                }),
-                supabaseRest("booking_events", {
-                  method: "POST",
-                  requireWriteKey: true,
-                  body: createBookingEvent({
-                    bookingId: row.id,
-                    actorType: "system",
-                    eventType: "payment_updated",
-                    summary: `Webhook ${eventType} confirmed Razorpay test payment ${paymentId || orderId} (${attemptPlan}: ₹${expectedAttemptInr.toLocaleString("en-IN")}).`,
-                    previousStatus: row.payment_status,
-                    newStatus: nextStatus,
-                    createdAt: now,
-                  }),
-                }),
-              ]);
-            }
-            processingStatus = "processed";
-          }
-        } else if (eventType === "payment.failed" && !isBookingFullyPaid(row.payment_status)) {
-          const reason =
-            sanitizeText(
-              paymentEntity?.error_description || paymentEntity?.error_reason || "",
-              300
-            ) || "Payment failed at Razorpay gateway (webhook).";
-          const code = paymentEntity?.error_code
-            ? sanitizeText(paymentEntity.error_code, 60)
-            : "WEBHOOK_PAYMENT_FAILED";
-          const currentPaid = Math.max(0, Math.round(Number(row.amount_paid) || 0));
-          const preservedStatus: PaymentStatus = currentPaid > 0 ? "partially_paid" : "failed";
-
-          await Promise.all([
-            attemptRow
-              ? supabaseRest(
-                  `booking_payments?id=eq.${encodeURIComponent(attemptRow.id)}`,
-                  {
-                    method: "PATCH",
-                    requireWriteKey: true,
-                    body: {
-                      razorpay_payment_id: paymentId || attemptRow.razorpay_payment_id || null,
-                      status: "failed",
-                      failure_code: code,
-                      failure_reason: reason,
-                      updated_at: now,
-                    },
-                  }
-                )
-              : Promise.resolve(),
-            supabaseRest(`bookings?id=eq.${encodeURIComponent(row.id)}`, {
-              method: "PATCH",
-              requireWriteKey: true,
-              body: {
-                payment_status: preservedStatus,
-                razorpay_payment_id: paymentId || row.razorpay_payment_id || null,
-                payment_failure_reason: reason,
-                updated_at: now,
-              },
-            }),
-            supabaseRest("booking_events", {
-              method: "POST",
-              requireWriteKey: true,
-              body: createBookingEvent({
-                bookingId: row.id,
-                actorType: "system",
-                eventType: "payment_updated",
-                summary: `Webhook payment.failed recorded for order ${orderId}: ${reason}`,
-                previousStatus: row.payment_status,
-                newStatus: preservedStatus,
-                createdAt: now,
-              }),
-            }),
-          ]);
-          processingStatus = "processed";
-        }
-      }
-    }
-
-    const insertEventRes = await supabaseRest("razorpay_webhook_events", {
-      method: "POST",
-      requireWriteKey: true,
-      body: {
-        id: crypto.randomUUID(),
-        event_key: eventKey,
-        event_type: eventType,
-        razorpay_order_id: orderId || null,
-        razorpay_payment_id: paymentId || null,
-        booking_id: matchedBookingId,
-        payload_hash: payloadHash,
-        processing_status: processingStatus,
-        created_at: now,
-      },
-    });
-    if (!insertEventRes.ok && insertEventRes.status === 409) {
-      return {
-        ok: true,
-        duplicate: true,
-        eventKey,
-        eventType,
-        processingStatus: "ignored",
-      };
-    }
-
+  const eventType = sanitizeText(parsed.type || "WEBHOOK_EVENT", 80);
+  const orderId = sanitizeText(parsed.data?.order?.order_id || "", 80);
+  if (!orderId) {
     return {
-      ok: true,
-      duplicate: false,
-      eventKey,
-      eventType,
-      processingStatus,
+      ok: false,
+      status: 400,
+      error: "Cashfree webhook payload is missing data.order.order_id.",
     };
   }
 
-  return withStoreLock(async () => {
-    const store = await readLocalStore();
-    const eventsList = store.webhookEvents || [];
-    if (eventsList.some((e) => e.event_key === eventKey)) {
-      return {
-        ok: true,
-        duplicate: true,
-        eventKey,
-        eventType,
-        processingStatus: "ignored",
-      };
-    }
-
-    const now = new Date().toISOString();
-    let processingStatus: "processed" | "ignored" = "ignored";
-    let matchedBookingId: string | null = null;
-
-    if (
-      orderId &&
-      (eventType === "payment.captured" ||
-        eventType === "order.paid" ||
-        eventType === "payment.failed")
-    ) {
-      const paymentsList = store.payments || [];
-      const attemptIdx = paymentsList.findIndex((p) => p.razorpay_order_id === orderId);
-      const attemptRow = attemptIdx >= 0 ? paymentsList[attemptIdx] : null;
-      const bookingIdx = store.bookings.findIndex((b) =>
-        attemptRow ? b.id === attemptRow.booking_id : b.razorpay_order_id === orderId
-      );
-
-      if (bookingIdx >= 0) {
-        const found = store.bookings[bookingIdx];
-        matchedBookingId = found.id;
-        const expectedPaise = Math.round(Number(found.total_amount) * 100);
-        const eventAmount =
-          paymentEntity?.amount ?? orderEntity?.amount_paid ?? orderEntity?.amount ?? expectedPaise;
-        const eventCurrency = paymentEntity?.currency || orderEntity?.currency || "INR";
-
-        if (eventType === "payment.captured" || eventType === "order.paid") {
-          const linkedQuotation =
-            found.booking_type === "custom_trip" && found.quotation_id
-              ? store.quotations.find((q) => q.id === found.quotation_id) || null
-              : null;
-          const mappedCurrent = stripSensitiveBookingFields(found);
-          const attemptPlan: PaymentAttemptPlan =
-            attemptRow?.payment_plan || mappedCurrent.payment_plan || "full";
-          const eligible = validateBookingPaymentEligibility(
-            mappedCurrent,
-            linkedQuotation,
-            attemptPlan
-          );
-          const expectedAttemptInr = attemptRow
-            ? Math.round(Number(attemptRow.amount_inr))
-            : eligible.ok
-              ? eligible.amountInr
-              : Math.round(Number(found.total_amount));
-          const expectedAttemptPaise = attemptRow
-            ? Number(attemptRow.amount_paise)
-            : expectedAttemptInr * 100;
-          const amountMatches =
-            eventCurrency === "INR" && Number(eventAmount) === expectedAttemptPaise;
-
-          if ((eligible.ok || isBookingFullyPaid(found.payment_status)) && amountMatches) {
-            if (!isBookingFullyPaid(found.payment_status) && attemptRow?.status !== "verified") {
-              const totalAmount = Math.round(Number(mappedCurrent.total_amount));
-              const currentPaid = Math.max(0, Math.round(Number(mappedCurrent.amount_paid) || 0));
-              const newAmountPaid = Math.min(totalAmount, currentPaid + expectedAttemptInr);
-              const newRemainingBalance = Math.max(0, totalAmount - newAmountPaid);
-              const nextStatus: PaymentStatus =
-                newRemainingBalance === 0 ? "paid" : "partially_paid";
-
-              const prevStatus = found.payment_status;
-              found.payment_status = nextStatus;
-              found.payment_provider = "razorpay_test";
-              found.payment_plan =
-                attemptPlan === "advance" || attemptPlan === "remaining_balance"
-                  ? "advance"
-                  : "full";
-              found.amount_paid = newAmountPaid;
-              found.remaining_balance = newRemainingBalance;
-              found.amount_payable_now = newRemainingBalance;
-              found.razorpay_order_id = orderId;
-              found.razorpay_payment_id = paymentId || found.razorpay_payment_id || null;
-              found.razorpay_signature_verified = true;
-              found.paid_at = now;
-              found.payment_failure_reason = null;
-              found.updated_at = now;
-              found.history = [
-                ...(found.history || []),
-                createBookingEvent({
-                  bookingId: found.id,
-                  actorType: "system",
-                  eventType: "payment_updated",
-                  summary: `Webhook ${eventType} confirmed Razorpay test payment ${paymentId || orderId} (${attemptPlan}: ₹${expectedAttemptInr.toLocaleString("en-IN")}).`,
-                  previousStatus: prevStatus,
-                  newStatus: nextStatus,
-                  createdAt: now,
-                }),
-              ];
-              store.bookings[bookingIdx] = found;
-              if (attemptIdx >= 0) {
-                paymentsList[attemptIdx] = {
-                  ...paymentsList[attemptIdx],
-                  razorpay_payment_id: paymentId || paymentsList[attemptIdx].razorpay_payment_id || null,
-                  status: "verified",
-                  signature_verified: true,
-                  failure_code: null,
-                  failure_reason: null,
-                  paid_at: now,
-                  updated_at: now,
-                };
-              }
-            }
-            processingStatus = "processed";
-          }
-        } else if (eventType === "payment.failed" && !isBookingFullyPaid(found.payment_status)) {
-          const reason =
-            sanitizeText(
-              paymentEntity?.error_description || paymentEntity?.error_reason || "",
-              300
-            ) || "Payment failed at Razorpay gateway (webhook).";
-          const code = paymentEntity?.error_code
-            ? sanitizeText(paymentEntity.error_code, 60)
-            : "WEBHOOK_PAYMENT_FAILED";
-          const currentPaid = Math.max(0, Math.round(Number(found.amount_paid) || 0));
-          const preservedStatus: PaymentStatus = currentPaid > 0 ? "partially_paid" : "failed";
-          const prevStatus = found.payment_status;
-          found.payment_status = preservedStatus;
-          if (paymentId) found.razorpay_payment_id = paymentId;
-          found.payment_failure_reason = reason;
-          found.updated_at = now;
-          found.history = [
-            ...(found.history || []),
-            createBookingEvent({
-              bookingId: found.id,
-              actorType: "system",
-              eventType: "payment_updated",
-              summary: `Webhook payment.failed recorded for order ${orderId}: ${reason}`,
-              previousStatus: prevStatus,
-              newStatus: preservedStatus,
-              createdAt: now,
-            }),
-          ];
-          store.bookings[bookingIdx] = found;
-          if (attemptIdx >= 0) {
-            paymentsList[attemptIdx] = {
-              ...paymentsList[attemptIdx],
-              razorpay_payment_id: paymentId || paymentsList[attemptIdx].razorpay_payment_id || null,
-              status: "failed",
-              failure_code: code,
-              failure_reason: reason,
-              updated_at: now,
-            };
-          }
-          processingStatus = "processed";
-        }
-        store.payments = paymentsList;
-      }
-    }
-
-    store.webhookEvents = [
-      ...eventsList,
-      {
-        id: crypto.randomUUID(),
-        event_key: eventKey,
-        event_type: eventType,
-        razorpay_order_id: orderId || null,
-        razorpay_payment_id: paymentId || null,
-        booking_id: matchedBookingId,
-        payload_hash: payloadHash,
-        processing_status: processingStatus,
-        created_at: now,
-      },
-    ];
-    await writeLocalStore(store);
-
-    return {
-      ok: true,
-      duplicate: false,
-      eventKey,
-      eventType,
-      processingStatus,
-    };
+  // Delegate to authoritative Cashfree order/payment server verification (idempotent)
+  const verified = await verifyCashfreeOrderForBooking({
+    orderId,
+    requireOwnershipCheck: false,
   });
+
+  if (!verified.ok) {
+    return verified;
+  }
+
+  return {
+    ok: true,
+    idempotent: verified.idempotent,
+    eventType,
+    orderId: verified.orderId,
+    outcome: verified.outcome,
+    bookingId: verified.bookingId,
+  };
 }
+
 
 const VALID_DEMO_METHODS = new Set<DemoPaymentMethodId>([
   "upi_gpay",
@@ -5512,11 +5448,12 @@ const VALID_DEMO_METHODS = new Set<DemoPaymentMethodId>([
   "card_credit",
   "card_debit",
   "net_banking",
+  "wallet",
 ]);
 
 export function isDemoPaymentModeAllowed(): boolean {
-  const rpKey = (process.env.RAZORPAY_KEY_ID || "").trim();
-  if (rpKey.startsWith("rzp_live_")) {
+  const configuredUrl = (process.env.CASHFREE_API_BASE_URL || "").trim().toLowerCase();
+  if (configuredUrl && !configuredUrl.includes("sandbox.cashfree.com")) {
     return false;
   }
   if ((process.env.TRIPORA_ALLOW_DEMO_PAYMENTS || "").trim().toLowerCase() === "false") {
@@ -5587,13 +5524,13 @@ function buildDemoOutcomeResult(input: {
     payment_method: input.methodId,
     is_demo: true,
     payment_plan: input.attemptPlan,
-    razorpay_order_id: demoOrderId,
-    razorpay_payment_id: demoPaymentId,
+    order_id: demoOrderId,
+    payment_id: demoPaymentId,
     amount_paise: Math.round(input.amountInr * 100),
     amount_inr: input.amountInr,
     currency: "INR",
     status: attemptStatus,
-    signature_verified: false,
+    payment_verified: false,
     failure_code: failureCode,
     failure_reason: failureReason,
     paid_at: input.outcome === "success" ? now : null,
@@ -5617,6 +5554,901 @@ function buildDemoOutcomeResult(input: {
   };
 }
 
+export interface DemoSessionCreateResult {
+  ok: true;
+  txnid: string;
+  expMs: number;
+  expiresAtIso: string;
+  sig: string;
+  simulatorPath: string;
+  amountInr: number;
+  totalAmount: number;
+  amountPaid: number;
+  remainingBalanceAfter: number;
+  paymentPlan: PaymentAttemptPlan;
+  advancePercent: number;
+  bookingReference: string;
+  tripTitle: string;
+  methodId: DemoPaymentMethodId;
+  payment: PaymentTransactionRecord;
+}
+
+export async function createDemoGatewaySession(input: {
+  bookingId: string;
+  paymentPlan?: PaymentAttemptPlan;
+  methodId: DemoPaymentMethodId;
+  methodDetail?: string;
+  visitorId: string;
+  userId?: string | null;
+  accessToken?: string | null;
+}): Promise<
+  | DemoSessionCreateResult
+  | { ok: false; status: number; code?: string; error: string }
+> {
+  if (!isDemoPaymentModeAllowed()) {
+    return {
+      ok: false,
+      status: 403,
+      code: "DEMO_MODE_DISABLED_FOR_LIVE_ENV",
+      error: "Demo checkout is disabled in live payment environment.",
+    };
+  }
+  if (!isValidUuid(input.bookingId)) {
+    return { ok: false, status: 400, error: "Invalid booking ID." };
+  }
+  if (!VALID_DEMO_METHODS.has(input.methodId)) {
+    return { ok: false, status: 400, error: "Invalid demo payment method selected." };
+  }
+
+  const cleanDetail = input.methodDetail ? sanitizeText(input.methodDetail, 80) : "";
+
+  const buildSessionPayload = (
+    row: BookingRecord,
+    eligible: {
+      amountInr: number;
+      amountPaise: number;
+      planBreakdown: ReturnType<typeof calculatePaymentAmounts> & {
+        attemptPlan: PaymentAttemptPlan;
+        effectiveBookingPlan: PaymentPlan;
+      };
+    }
+  ) => {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const expMs = nowMs + DEMO_SESSION_TTL_MS;
+    const expiresAtIso = new Date(expMs).toISOString();
+    const txnid = generateDemoTransactionRef();
+    const sig = signDemoSimulatorToken(txnid, expMs);
+    const simulatorPath = `/demo-simulator/${encodeURIComponent(txnid)}?s=${encodeURIComponent(sig)}&exp=${expMs}`;
+
+    const paymentRow: PaymentTransactionRecord = {
+      id: crypto.randomUUID(),
+      booking_id: row.id,
+      booking_reference: row.booking_reference,
+      provider: "demo_mode",
+      payment_method: input.methodId,
+      is_demo: true,
+      payment_plan: eligible.planBreakdown.attemptPlan,
+      order_id: txnid,
+      payment_id: null,
+      amount_paise: eligible.amountPaise,
+      amount_inr: eligible.amountInr,
+      currency: "INR",
+      status: "pending",
+      payment_verified: false,
+      failure_code: "AWAITING_SIMULATOR",
+      failure_reason: cleanDetail
+        ? `DEMO SESSION (${formatPaymentMethodLabel(input.methodId)} • ${cleanDetail}) awaiting simulator response.`
+        : `DEMO SESSION (${formatPaymentMethodLabel(input.methodId)}) awaiting simulator response.`,
+      paid_at: null,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    return { nowIso, expMs, expiresAtIso, txnid, sig, simulatorPath, paymentRow };
+  };
+
+  if (isSupabaseWriteConfigured()) {
+    const bRes = await supabaseRest<DbBookingRow[]>(
+      `bookings?id=eq.${encodeURIComponent(input.bookingId)}&select=*`,
+      { requireWriteKey: true }
+    );
+    if (bRes.ok && Array.isArray(bRes.data) && bRes.data.length > 0) {
+      const row = bRes.data[0];
+      if (!isBookingOwner(row, input)) {
+        return { ok: false, status: 403, error: "Access denied for this booking checkout." };
+      }
+
+      const [linkedQuotation, existingPayments] = await Promise.all([
+        row.quotation_id
+          ? supabaseRest<TripQuotation[]>(
+              `trip_quotations?id=eq.${encodeURIComponent(row.quotation_id)}&select=*`,
+              { requireWriteKey: true }
+            ).then((r) => (r.ok && r.data?.[0] ? r.data[0] : null))
+          : Promise.resolve(null),
+        supabaseRest<DbPaymentRow[]>(
+          `booking_payments?booking_id=eq.${encodeURIComponent(row.id)}&select=*&order=created_at.desc`,
+          { requireWriteKey: true }
+        ).then((r) => (r.ok && Array.isArray(r.data) ? r.data.map(mapDbPaymentToRecord) : [])),
+      ]);
+
+      const mappedCurrent = mapDbBookingToRecord(row, existingPayments);
+      const eligible = validateBookingPaymentEligibility(
+        mappedCurrent,
+        linkedQuotation,
+        input.paymentPlan
+      );
+      if (!eligible.ok) {
+        return eligible;
+      }
+
+      const { planBreakdown } = eligible;
+      const { nowIso, expMs, expiresAtIso, txnid, sig, simulatorPath, paymentRow } =
+        buildSessionPayload(mappedCurrent, eligible);
+
+      const nextBookingStatus: PaymentStatus =
+        planBreakdown.amountPaid > 0 ? "partially_paid" : "pending";
+
+      await Promise.all([
+        supabaseRest("booking_payments", {
+          method: "POST",
+          requireWriteKey: true,
+          body: paymentRecordToDbRow(paymentRow),
+        }),
+        supabaseRest(`bookings?id=eq.${encodeURIComponent(row.id)}`, {
+          method: "PATCH",
+          requireWriteKey: true,
+          body: {
+            payment_status: nextBookingStatus,
+            payment_provider: "demo_mode",
+            payment_plan: planBreakdown.effectiveBookingPlan,
+            advance_percent: planBreakdown.advancePercent,
+            amount_payable_now: planBreakdown.amountPayableNow,
+            amount_paid: planBreakdown.amountPaid,
+            remaining_balance: planBreakdown.remainingBalanceBefore,
+            razorpay_order_id: txnid,
+            razorpay_signature_verified: false,
+            payment_failure_reason: null,
+            updated_at: nowIso,
+          },
+        }),
+        supabaseRest("booking_events", {
+          method: "POST",
+          requireWriteKey: true,
+          body: createBookingEvent({
+            bookingId: row.id,
+            actorType: "customer",
+            eventType: "payment_updated",
+            summary: `DEMO MODE: Created simulator session ${txnid} via ${formatPaymentMethodLabel(input.methodId)} for ₹${eligible.amountInr.toLocaleString("en-IN")}.`,
+            previousStatus: row.payment_status,
+            newStatus: nextBookingStatus,
+            createdAt: nowIso,
+          }),
+        }),
+      ]);
+
+      return {
+        ok: true,
+        txnid,
+        expMs,
+        expiresAtIso,
+        sig,
+        simulatorPath,
+        amountInr: eligible.amountInr,
+        totalAmount: planBreakdown.totalAmount,
+        amountPaid: planBreakdown.amountPaid,
+        remainingBalanceAfter: planBreakdown.remainingBalanceAfterPayment,
+        paymentPlan: planBreakdown.attemptPlan,
+        advancePercent: planBreakdown.advancePercent,
+        bookingReference: row.booking_reference,
+        tripTitle: row.trip_title,
+        methodId: input.methodId,
+        payment: paymentRow,
+      };
+    }
+  }
+
+  return withStoreLock(async () => {
+    const store = await readLocalStore();
+    const idx = store.bookings.findIndex((b) => b.id === input.bookingId);
+    if (idx === -1) {
+      return { ok: false, status: 404, error: "Booking not found." };
+    }
+    const found = store.bookings[idx];
+    if (!isBookingOwner(found, input)) {
+      return { ok: false, status: 403, error: "Access denied for this booking checkout." };
+    }
+
+    const linkedQuotation = found.quotation_id
+      ? store.quotations.find((q) => q.id === found.quotation_id) || null
+      : null;
+    const publicBooking = stripSensitiveBookingFields(found);
+    const eligible = validateBookingPaymentEligibility(
+      publicBooking,
+      linkedQuotation,
+      input.paymentPlan
+    );
+    if (!eligible.ok) {
+      return eligible;
+    }
+
+    const { planBreakdown } = eligible;
+    const { nowIso, expMs, expiresAtIso, txnid, sig, simulatorPath, paymentRow } =
+      buildSessionPayload(publicBooking, eligible);
+
+    const prevPaymentStatus = found.payment_status;
+    const nextBookingStatus: PaymentStatus =
+      planBreakdown.amountPaid > 0 ? "partially_paid" : "pending";
+    found.payment_status = nextBookingStatus;
+    found.payment_provider = "demo_mode";
+    found.payment_plan = planBreakdown.effectiveBookingPlan;
+    found.advance_percent = planBreakdown.advancePercent;
+    found.amount_payable_now = planBreakdown.amountPayableNow;
+    found.amount_paid = planBreakdown.amountPaid;
+    found.remaining_balance = planBreakdown.remainingBalanceBefore;
+    found.gateway_order_id = txnid;
+    found.payment_verified = false;
+    found.payment_failure_reason = null;
+    found.updated_at = nowIso;
+    found.history = [
+      ...(found.history || []),
+      createBookingEvent({
+        bookingId: found.id,
+        actorType: "customer",
+        eventType: "payment_updated",
+        summary: `DEMO MODE: Created simulator session ${txnid} via ${formatPaymentMethodLabel(input.methodId)} for ₹${eligible.amountInr.toLocaleString("en-IN")}.`,
+        previousStatus: prevPaymentStatus,
+        newStatus: nextBookingStatus,
+        createdAt: nowIso,
+      }),
+    ];
+
+    store.bookings[idx] = found;
+    store.payments = [...(store.payments || []), paymentRow];
+    await writeLocalStore(store);
+
+    return {
+      ok: true,
+      txnid,
+      expMs,
+      expiresAtIso,
+      sig,
+      simulatorPath,
+      amountInr: eligible.amountInr,
+      totalAmount: planBreakdown.totalAmount,
+      amountPaid: planBreakdown.amountPaid,
+      remainingBalanceAfter: planBreakdown.remainingBalanceAfterPayment,
+      paymentPlan: planBreakdown.attemptPlan,
+      advancePercent: planBreakdown.advancePercent,
+      bookingReference: found.booking_reference,
+      tripTitle: found.trip_title,
+      methodId: input.methodId,
+      payment: paymentRow,
+    };
+  });
+}
+
+export interface DemoSimulatorSessionInfo {
+  ok: true;
+  txnid: string;
+  bookingId: string;
+  bookingReference: string;
+  tripTitle: string;
+  destinationName: string;
+  amountInr: number;
+  paymentPlan: PaymentAttemptPlan;
+  paymentMethod: string;
+  paymentMethodLabel: string;
+  status: PaymentAttemptStatus;
+  failureCode?: string | null;
+  failureReason?: string | null;
+  paymentId?: string | null;
+  isFinalized: boolean;
+  expiresAtIso: string;
+  remainingSeconds: number;
+}
+
+export async function getDemoSimulatorSessionPublicInfo(input: {
+  txnid: string;
+  expMs: number;
+  signature: string;
+}): Promise<DemoSimulatorSessionInfo | { ok: false; status: number; code: string; error: string }> {
+  const tokenCheck = verifyDemoSimulatorToken(input);
+  if (!tokenCheck.ok) {
+    return {
+      ok: false,
+      status: tokenCheck.code === "SESSION_EXPIRED" ? 410 : 403,
+      code: tokenCheck.code,
+      error: tokenCheck.error,
+    };
+  }
+
+  const cleanTxn = sanitizeText(input.txnid, 80);
+
+  const buildPublicInfo = (
+    attempt: PaymentTransactionRecord,
+    bookingRow: { booking_reference: string; trip_title: string; destination_name: string }
+  ): DemoSimulatorSessionInfo | { ok: false; status: number; code: string; error: string } => {
+    const createdMs = new Date(attempt.created_at).getTime();
+    const effectiveExpMs = Number.isFinite(createdMs)
+      ? Math.min(input.expMs, createdMs + DEMO_SESSION_TTL_MS + 5000)
+      : input.expMs;
+    const isFinalized =
+      attempt.status === "verified" ||
+      attempt.status === "failed" ||
+      attempt.status === "cancelled";
+
+    if (!isFinalized && Date.now() > effectiveExpMs) {
+      return {
+        ok: false,
+        status: 410,
+        code: "SESSION_EXPIRED",
+        error: "This demo payment session has expired. Please start a new session from checkout.",
+      };
+    }
+
+    const remainingSeconds = Math.max(0, Math.floor((effectiveExpMs - Date.now()) / 1000));
+    return {
+      ok: true,
+      txnid: attempt.order_id,
+      bookingId: attempt.booking_id,
+      bookingReference: bookingRow.booking_reference,
+      tripTitle: bookingRow.trip_title,
+      destinationName: bookingRow.destination_name,
+      amountInr: Math.round(Number(attempt.amount_inr) || 0),
+      paymentPlan: attempt.payment_plan || "full",
+      paymentMethod: attempt.payment_method || "upi_qr",
+      paymentMethodLabel: formatPaymentMethodLabel(attempt.payment_method),
+      status: attempt.status,
+      failureCode: attempt.failure_code ?? null,
+      failureReason: attempt.failure_reason ?? null,
+      paymentId: attempt.payment_id ?? null,
+      isFinalized,
+      expiresAtIso: new Date(effectiveExpMs).toISOString(),
+      remainingSeconds,
+    };
+  };
+
+  if (isSupabaseWriteConfigured()) {
+    const pRes = await supabaseRest<DbPaymentRow[]>(
+      `booking_payments?razorpay_order_id=eq.${encodeURIComponent(cleanTxn)}&is_demo=eq.true&select=*`,
+      { requireWriteKey: true }
+    );
+    const dbAttempt = pRes.data?.[0];
+    if (dbAttempt) {
+      const bRes = await supabaseRest<Array<{ booking_reference: string; trip_title: string; destination_name: string }>>(
+        `bookings?id=eq.${encodeURIComponent(dbAttempt.booking_id)}&select=booking_reference,trip_title,destination_name`,
+        { requireWriteKey: true }
+      );
+      const bRow = bRes.data?.[0];
+      if (!bRow) {
+        return { ok: false, status: 404, code: "BOOKING_NOT_FOUND", error: "Booking not found for this transaction." };
+      }
+      return buildPublicInfo(mapDbPaymentToRecord(dbAttempt), bRow);
+    }
+  }
+
+  return withStoreLock(async () => {
+    const store = await readLocalStore();
+    const attempt = (store.payments || []).find(
+      (p) => p.order_id === cleanTxn && Boolean(p.is_demo || p.provider === "demo_mode")
+    );
+    if (!attempt) {
+      return {
+        ok: false,
+        status: 404,
+        code: "SESSION_NOT_FOUND",
+        error: "Demo transaction reference not found.",
+      };
+    }
+    const found = store.bookings.find((b) => b.id === attempt.booking_id);
+    if (!found) {
+      return { ok: false, status: 404, code: "BOOKING_NOT_FOUND", error: "Booking not found." };
+    }
+    return buildPublicInfo(attempt, found);
+  });
+}
+
+export async function submitDemoSimulatorOutcome(input: {
+  txnid: string;
+  expMs: number;
+  signature: string;
+  otp: string;
+  simulatorStatus: "SUCCESS" | "PENDING" | "USER_DROPPED" | "FAILED";
+}): Promise<
+  | {
+      ok: true;
+      txnid: string;
+      paymentId: string | null;
+      bookingId: string;
+      bookingReference: string;
+      simulatorStatus: "SUCCESS" | "PENDING" | "USER_DROPPED" | "FAILED";
+      paymentStatus: PaymentStatus;
+      amountInr: number;
+      paymentMethodLabel: string;
+      paidAt: string | null;
+      message: string;
+    }
+  | { ok: false; status: number; code: string; error: string }
+> {
+  if (!isDemoPaymentModeAllowed()) {
+    return {
+      ok: false,
+      status: 403,
+      code: "DEMO_MODE_DISABLED_FOR_LIVE_ENV",
+      error: "Demo payment simulator is disabled in live payment environment.",
+    };
+  }
+
+  const tokenCheck = verifyDemoSimulatorToken(input);
+  if (!tokenCheck.ok) {
+    return {
+      ok: false,
+      status: tokenCheck.code === "SESSION_EXPIRED" ? 410 : 403,
+      code: tokenCheck.code,
+      error: tokenCheck.error,
+    };
+  }
+
+  if ((input.otp || "").trim() !== DEMO_GATEWAY_OTP) {
+    return {
+      ok: false,
+      status: 400,
+      code: "INVALID_DEMO_OTP",
+      error: `Invalid demo OTP. Enter the public demo OTP ${DEMO_GATEWAY_OTP} to proceed.`,
+    };
+  }
+
+  if (
+    input.simulatorStatus !== "SUCCESS" &&
+    input.simulatorStatus !== "PENDING" &&
+    input.simulatorStatus !== "USER_DROPPED" &&
+    input.simulatorStatus !== "FAILED"
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      code: "INVALID_STATUS",
+      error: "Simulator status must be SUCCESS, PENDING, USER_DROPPED, or FAILED.",
+    };
+  }
+
+  const cleanTxn = sanitizeText(input.txnid, 80);
+  const now = new Date().toISOString();
+
+  const computeOutcomeUpdate = (
+    row: BookingRecord,
+    attemptRow: PaymentTransactionRecord
+  ) => {
+    const attemptInr = Math.round(Number(attemptRow.amount_inr) || 0);
+    const totalAmount = Math.round(Number(row.total_amount) || 0);
+    const currentPaid = Math.max(0, Math.round(Number(row.amount_paid) || 0));
+    const methodLabel = formatPaymentMethodLabel(attemptRow.payment_method);
+    const attemptPlan: PaymentAttemptPlan = attemptRow.payment_plan || "full";
+    const nextPlan: PaymentPlan =
+      attemptPlan === "advance" || attemptPlan === "remaining_balance" ? "advance" : "full";
+
+    if (input.simulatorStatus === "SUCCESS") {
+      const newAmountPaid = Math.min(totalAmount, currentPaid + attemptInr);
+      const newRemainingBalance = Math.max(0, totalAmount - newAmountPaid);
+      const nextBookingPaymentStatus: PaymentStatus =
+        newRemainingBalance === 0 ? "paid" : "partially_paid";
+      const demoPaymentId = generateDemoPaymentReceiptRef();
+      return {
+        attemptStatus: "verified" as PaymentAttemptStatus,
+        failureCode: "SUCCESS",
+        failureReason: null,
+        demoPaymentId,
+        paidAt: now,
+        nextBookingPaymentStatus,
+        newAmountPaid,
+        newRemainingBalance,
+        nextPlan,
+        methodLabel,
+        attemptInr,
+        summary: `DEMO SIMULATOR (OTP Verified): ${methodLabel} transaction ${cleanTxn} completed (SUCCESS) for ₹${attemptInr.toLocaleString("en-IN")}. Remaining balance: ₹${newRemainingBalance.toLocaleString("en-IN")}.`,
+        message: "Demo payment completed (SUCCESS). Booking updated in database.",
+      };
+    }
+
+    if (input.simulatorStatus === "PENDING") {
+      const nextBookingPaymentStatus: PaymentStatus =
+        currentPaid > 0 ? "partially_paid" : "pending";
+      return {
+        attemptStatus: "pending" as PaymentAttemptStatus,
+        failureCode: "PENDING",
+        failureReason: `DEMO SIMULATOR: ${methodLabel} payment is PENDING confirmation (no funds debited).`,
+        demoPaymentId: null,
+        paidAt: null,
+        nextBookingPaymentStatus,
+        newAmountPaid: currentPaid,
+        newRemainingBalance: Math.max(0, totalAmount - currentPaid),
+        nextPlan,
+        methodLabel,
+        attemptInr,
+        summary: `DEMO SIMULATOR: ${methodLabel} transaction ${cleanTxn} marked PENDING confirmation.`,
+        message: "Demo payment recorded as PENDING. You can re-check status or complete it anytime.",
+      };
+    }
+
+    if (input.simulatorStatus === "USER_DROPPED") {
+      const nextBookingPaymentStatus: PaymentStatus =
+        currentPaid > 0 ? "partially_paid" : "pending";
+      return {
+        attemptStatus: "cancelled" as PaymentAttemptStatus,
+        failureCode: "USER_DROPPED",
+        failureReason: `DEMO SIMULATOR: Customer dropped/cancelled ${methodLabel} transaction (${cleanTxn}). Booking preserved.`,
+        demoPaymentId: null,
+        paidAt: null,
+        nextBookingPaymentStatus,
+        newAmountPaid: currentPaid,
+        newRemainingBalance: Math.max(0, totalAmount - currentPaid),
+        nextPlan,
+        methodLabel,
+        attemptInr,
+        summary: `DEMO SIMULATOR: ${methodLabel} transaction ${cleanTxn} USER_DROPPED by user. Booking remains preserved.`,
+        message: "Payment cancelled (USER_DROPPED). Booking preserved for retry.",
+      };
+    }
+
+    const nextBookingPaymentStatus: PaymentStatus =
+      currentPaid > 0 ? "partially_paid" : "failed";
+    return {
+      attemptStatus: "failed" as PaymentAttemptStatus,
+      failureCode: "FAILED",
+      failureReason: `DEMO SIMULATOR: ${methodLabel} transaction ${cleanTxn} simulated as FAILED (no funds debited).`,
+      demoPaymentId: null,
+      paidAt: null,
+      nextBookingPaymentStatus,
+      newAmountPaid: currentPaid,
+      newRemainingBalance: Math.max(0, totalAmount - currentPaid),
+      nextPlan,
+      methodLabel,
+      attemptInr,
+      summary: `DEMO SIMULATOR: ${methodLabel} transaction ${cleanTxn} marked FAILED.`,
+      message: "Demo payment recorded as FAILED. You can retry payment anytime.",
+    };
+  };
+
+  if (isSupabaseWriteConfigured()) {
+    const pRes = await supabaseRest<DbPaymentRow[]>(
+      `booking_payments?razorpay_order_id=eq.${encodeURIComponent(cleanTxn)}&is_demo=eq.true&select=*`,
+      { requireWriteKey: true }
+    );
+    const dbAttempt = pRes.data?.[0];
+    if (dbAttempt) {
+      const attempt = mapDbPaymentToRecord(dbAttempt);
+      const createdMs = new Date(attempt.created_at).getTime();
+      if (Number.isFinite(createdMs) && Date.now() > createdMs + DEMO_SESSION_TTL_MS + 5000) {
+        return {
+          ok: false,
+          status: 410,
+          code: "SESSION_EXPIRED",
+          error: "This demo payment session has expired. Please start a new session from checkout.",
+        };
+      }
+
+      if (
+        attempt.status === "verified" ||
+        attempt.status === "failed" ||
+        attempt.status === "cancelled"
+      ) {
+        return {
+          ok: false,
+          status: 409,
+          code: "ALREADY_FINALIZED",
+          error: `This demo transaction (${cleanTxn}) has already been finalized as ${attempt.failure_code || attempt.status.toUpperCase()}. Start a new attempt from checkout to retry.`,
+        };
+      }
+
+      const [bRes, allPayRes] = await Promise.all([
+        supabaseRest<DbBookingRow[]>(
+          `bookings?id=eq.${encodeURIComponent(attempt.booking_id)}&select=*`,
+          { requireWriteKey: true }
+        ),
+        supabaseRest<DbPaymentRow[]>(
+          `booking_payments?booking_id=eq.${encodeURIComponent(attempt.booking_id)}&select=*&order=created_at.desc`,
+          { requireWriteKey: true }
+        ),
+      ]);
+
+      const bRow = bRes.data?.[0];
+      if (!bRow) {
+        return { ok: false, status: 404, code: "BOOKING_NOT_FOUND", error: "Booking not found." };
+      }
+      if (bRow.booking_status === "cancelled" || bRow.booking_status === "rejected") {
+        return { ok: false, status: 400, code: "BOOKING_CLOSED", error: "Cancelled or rejected bookings cannot accept payment." };
+      }
+      if (input.simulatorStatus === "SUCCESS" && isBookingFullyPaid(bRow.payment_status)) {
+        return {
+          ok: false,
+          status: 409,
+          code: "ALREADY_PAID",
+          error: "This booking has already been paid in full.",
+        };
+      }
+
+      const mappedCurrent = mapDbBookingToRecord(
+        bRow,
+        (allPayRes.data || []).map(mapDbPaymentToRecord)
+      );
+      const upd = computeOutcomeUpdate(mappedCurrent, attempt);
+
+      const bookingPatch: Record<string, unknown> = {
+        payment_status: upd.nextBookingPaymentStatus,
+        payment_provider: "demo_mode",
+        payment_plan: upd.nextPlan,
+        amount_paid: upd.newAmountPaid,
+        remaining_balance: upd.newRemainingBalance,
+        amount_payable_now: upd.newRemainingBalance,
+        razorpay_order_id: cleanTxn,
+        razorpay_signature_verified: false,
+        payment_failure_reason: upd.failureReason,
+        updated_at: now,
+      };
+      if (input.simulatorStatus === "SUCCESS" && upd.demoPaymentId) {
+        bookingPatch.razorpay_payment_id = upd.demoPaymentId;
+        bookingPatch.paid_at = now;
+      }
+
+      await Promise.all([
+        supabaseRest(`booking_payments?id=eq.${encodeURIComponent(attempt.id)}`, {
+          method: "PATCH",
+          requireWriteKey: true,
+          body: {
+            razorpay_payment_id: upd.demoPaymentId,
+            status: upd.attemptStatus,
+            signature_verified: false,
+            failure_code: upd.failureCode,
+            failure_reason: upd.failureReason,
+            paid_at: upd.paidAt,
+            updated_at: now,
+          },
+        }),
+        supabaseRest(`bookings?id=eq.${encodeURIComponent(bRow.id)}`, {
+          method: "PATCH",
+          requireWriteKey: true,
+          body: bookingPatch,
+        }),
+        supabaseRest("booking_events", {
+          method: "POST",
+          requireWriteKey: true,
+          body: createBookingEvent({
+            bookingId: bRow.id,
+            actorType: "customer",
+            eventType: "payment_updated",
+            summary: upd.summary,
+            previousStatus: bRow.payment_status,
+            newStatus: upd.nextBookingPaymentStatus,
+            createdAt: now,
+          }),
+        }),
+      ]);
+
+      return {
+        ok: true,
+        txnid: cleanTxn,
+        paymentId: upd.demoPaymentId,
+        bookingId: bRow.id,
+        bookingReference: bRow.booking_reference,
+        simulatorStatus: input.simulatorStatus,
+        paymentStatus: upd.nextBookingPaymentStatus,
+        amountInr: upd.attemptInr,
+        paymentMethodLabel: upd.methodLabel,
+        paidAt: upd.paidAt,
+        message: upd.message,
+      };
+    }
+  }
+
+  return withStoreLock(async () => {
+    const store = await readLocalStore();
+    const paymentsList = store.payments || [];
+    const attemptIdx = paymentsList.findIndex(
+      (p) => p.order_id === cleanTxn && Boolean(p.is_demo || p.provider === "demo_mode")
+    );
+    if (attemptIdx === -1) {
+      return { ok: false, status: 404, code: "SESSION_NOT_FOUND", error: "Demo transaction reference not found." };
+    }
+    const attempt = paymentsList[attemptIdx];
+    const createdMs = new Date(attempt.created_at).getTime();
+    if (Number.isFinite(createdMs) && Date.now() > createdMs + DEMO_SESSION_TTL_MS + 5000) {
+      return {
+        ok: false,
+        status: 410,
+        code: "SESSION_EXPIRED",
+        error: "This demo payment session has expired. Please start a new session from checkout.",
+      };
+    }
+    if (
+      attempt.status === "verified" ||
+      attempt.status === "failed" ||
+      attempt.status === "cancelled"
+    ) {
+      return {
+        ok: false,
+        status: 409,
+        code: "ALREADY_FINALIZED",
+        error: `This demo transaction (${cleanTxn}) has already been finalized as ${attempt.failure_code || attempt.status.toUpperCase()}.`,
+      };
+    }
+
+    const bIdx = store.bookings.findIndex((b) => b.id === attempt.booking_id);
+    if (bIdx === -1) {
+      return { ok: false, status: 404, code: "BOOKING_NOT_FOUND", error: "Booking not found." };
+    }
+    const found = store.bookings[bIdx];
+    if (found.booking_status === "cancelled" || found.booking_status === "rejected") {
+      return { ok: false, status: 400, code: "BOOKING_CLOSED", error: "Cancelled or rejected bookings cannot accept payment." };
+    }
+    if (input.simulatorStatus === "SUCCESS" && isBookingFullyPaid(found.payment_status)) {
+      return { ok: false, status: 409, code: "ALREADY_PAID", error: "This booking has already been paid in full." };
+    }
+
+    const upd = computeOutcomeUpdate(stripSensitiveBookingFields(found), attempt);
+    const prevStatus = found.payment_status;
+    found.payment_status = upd.nextBookingPaymentStatus;
+    found.payment_provider = "demo_mode";
+    found.payment_plan = upd.nextPlan;
+    found.amount_paid = upd.newAmountPaid;
+    found.remaining_balance = upd.newRemainingBalance;
+    found.amount_payable_now = upd.newRemainingBalance;
+    found.gateway_order_id = cleanTxn;
+    found.payment_verified = false;
+    found.payment_failure_reason = upd.failureReason;
+    if (input.simulatorStatus === "SUCCESS" && upd.demoPaymentId) {
+      found.gateway_payment_id = upd.demoPaymentId;
+      found.paid_at = now;
+    }
+    found.updated_at = now;
+    found.history = [
+      ...(found.history || []),
+      createBookingEvent({
+        bookingId: found.id,
+        actorType: "customer",
+        eventType: "payment_updated",
+        summary: upd.summary,
+        previousStatus: prevStatus,
+        newStatus: upd.nextBookingPaymentStatus,
+        createdAt: now,
+      }),
+    ];
+
+    paymentsList[attemptIdx] = {
+      ...attempt,
+      payment_id: upd.demoPaymentId,
+      status: upd.attemptStatus,
+      payment_verified: false,
+      failure_code: upd.failureCode,
+      failure_reason: upd.failureReason,
+      paid_at: upd.paidAt,
+      updated_at: now,
+    };
+    store.bookings[bIdx] = found;
+    store.payments = paymentsList;
+    await writeLocalStore(store);
+
+    return {
+      ok: true,
+      txnid: cleanTxn,
+      paymentId: upd.demoPaymentId,
+      bookingId: found.id,
+      bookingReference: found.booking_reference,
+      simulatorStatus: input.simulatorStatus,
+      paymentStatus: upd.nextBookingPaymentStatus,
+      amountInr: upd.attemptInr,
+      paymentMethodLabel: upd.methodLabel,
+      paidAt: upd.paidAt,
+      message: upd.message,
+    };
+  });
+}
+
+export async function getDemoCheckoutSessionStatus(input: {
+  bookingId: string;
+  txnid: string;
+  visitorId: string;
+  userId?: string | null;
+  accessToken?: string | null;
+}): Promise<
+  | {
+      ok: true;
+      txnid: string;
+      attemptStatus: PaymentAttemptStatus;
+      failureCode: string | null;
+      failureReason: string | null;
+      paymentId: string | null;
+      simulatorState: "AWAITING" | "SUCCESS" | "PENDING" | "USER_DROPPED" | "FAILED" | "EXPIRED";
+      booking: BookingRecord;
+    }
+  | { ok: false; status: number; error: string }
+> {
+  if (!isValidUuid(input.bookingId)) {
+    return { ok: false, status: 400, error: "Invalid booking ID." };
+  }
+  const cleanTxn = sanitizeText(input.txnid, 80);
+  if (!cleanTxn) {
+    return { ok: false, status: 400, error: "Transaction reference is required." };
+  }
+
+  const resolveState = (attempt: PaymentTransactionRecord) => {
+    if (attempt.status === "verified") return "SUCCESS" as const;
+    if (attempt.status === "cancelled" || attempt.failure_code === "USER_DROPPED") {
+      return "USER_DROPPED" as const;
+    }
+    if (attempt.status === "failed") return "FAILED" as const;
+    if (attempt.failure_code === "PENDING") return "PENDING" as const;
+    const createdMs = new Date(attempt.created_at).getTime();
+    if (Number.isFinite(createdMs) && Date.now() > createdMs + DEMO_SESSION_TTL_MS + 5000) {
+      return "EXPIRED" as const;
+    }
+    return "AWAITING" as const;
+  };
+
+  if (isSupabaseWriteConfigured()) {
+    const [bRes, allPayRes] = await Promise.all([
+      supabaseRest<DbBookingRow[]>(
+        `bookings?id=eq.${encodeURIComponent(input.bookingId)}&select=*`,
+        { requireWriteKey: true }
+      ),
+      supabaseRest<DbPaymentRow[]>(
+        `booking_payments?booking_id=eq.${encodeURIComponent(input.bookingId)}&select=*&order=created_at.desc`,
+        { requireWriteKey: true }
+      ),
+    ]);
+
+    if (bRes.ok && Array.isArray(bRes.data) && bRes.data.length > 0) {
+      const row = bRes.data[0];
+      if (!isBookingOwner(row, input)) {
+        return { ok: false, status: 403, error: "Access denied for this booking session." };
+      }
+      const payments = (allPayRes.data || []).map(mapDbPaymentToRecord);
+      const attempt = payments.find((p) => p.order_id === cleanTxn);
+      if (!attempt) {
+        return { ok: false, status: 404, error: "Demo transaction reference not found." };
+      }
+      return {
+        ok: true,
+        txnid: cleanTxn,
+        attemptStatus: attempt.status,
+        failureCode: attempt.failure_code ?? null,
+        failureReason: attempt.failure_reason ?? null,
+        paymentId: attempt.payment_id ?? null,
+        simulatorState: resolveState(attempt),
+        booking: mapDbBookingToRecord(row, payments),
+      };
+    }
+  }
+
+  return withStoreLock(async () => {
+    const store = await readLocalStore();
+    const found = store.bookings.find((b) => b.id === input.bookingId);
+    if (!found) {
+      return { ok: false, status: 404, error: "Booking not found." };
+    }
+    if (!isBookingOwner(found, input)) {
+      return { ok: false, status: 403, error: "Access denied for this booking session." };
+    }
+    const payments = (store.payments || [])
+      .filter((p) => p.booking_id === found.id)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const attempt = payments.find((p) => p.order_id === cleanTxn);
+    if (!attempt) {
+      return { ok: false, status: 404, error: "Demo transaction reference not found." };
+    }
+    return {
+      ok: true,
+      txnid: cleanTxn,
+      attemptStatus: attempt.status,
+      failureCode: attempt.failure_code ?? null,
+      failureReason: attempt.failure_reason ?? null,
+      paymentId: attempt.payment_id ?? null,
+      simulatorState: resolveState(attempt),
+      booking: { ...stripSensitiveBookingFields(found), payments },
+    };
+  });
+}
+
 export async function processDemoPaymentForBooking(input: {
   bookingId: string;
   paymentPlan?: PaymentAttemptPlan;
@@ -5625,6 +6457,7 @@ export async function processDemoPaymentForBooking(input: {
   outcome: DemoPaymentOutcome;
   failureReason?: string;
   visitorId: string;
+  userId?: string | null;
   accessToken?: string | null;
 }): Promise<
   | {
@@ -5658,14 +6491,9 @@ export async function processDemoPaymentForBooking(input: {
       `bookings?id=eq.${encodeURIComponent(input.bookingId)}&select=*`,
       { requireWriteKey: true }
     );
-    if (bRes.ok && Array.isArray(bRes.data)) {
-      if (bRes.data.length === 0) {
-        return { ok: false, status: 404, error: "Booking not found." };
-      }
+    if (bRes.ok && Array.isArray(bRes.data) && bRes.data.length > 0) {
       const row = bRes.data[0];
-      const sessionAuthorized = row.visitor_id === input.visitorId;
-      const tokenAuthorized = verifyAccessToken(input.accessToken, row.access_token_hash);
-      if (!sessionAuthorized && !tokenAuthorized) {
+      if (!isBookingOwner(row, input)) {
         return { ok: false, status: 403, error: "Access denied for this booking checkout." };
       }
 
@@ -5676,10 +6504,10 @@ export async function processDemoPaymentForBooking(input: {
               { requireWriteKey: true }
             ).then((r) => (r.ok && r.data?.[0] ? r.data[0] : null))
           : Promise.resolve(null),
-        supabaseRest<PaymentTransactionRecord[]>(
+        supabaseRest<DbPaymentRow[]>(
           `booking_payments?booking_id=eq.${encodeURIComponent(row.id)}&select=*&order=created_at.desc`,
           { requireWriteKey: true }
-        ).then((r) => (r.ok && Array.isArray(r.data) ? r.data : [])),
+        ).then((r) => (r.ok && Array.isArray(r.data) ? r.data.map(mapDbPaymentToRecord) : [])),
       ]);
 
       const mappedCurrent = mapDbBookingToRecord(row, existingPayments);
@@ -5724,7 +6552,7 @@ export async function processDemoPaymentForBooking(input: {
         supabaseRest("booking_payments", {
           method: "POST",
           requireWriteKey: true,
-          body: outcomeData.paymentRow,
+          body: paymentRecordToDbRow(outcomeData.paymentRow),
         }),
         supabaseRest(`bookings?id=eq.${encodeURIComponent(row.id)}`, {
           method: "PATCH",
@@ -5755,12 +6583,12 @@ export async function processDemoPaymentForBooking(input: {
         amount_paid: outcomeData.newAmountPaid,
         remaining_balance: outcomeData.newRemainingBalance,
         amount_payable_now: outcomeData.newRemainingBalance,
-        razorpay_order_id: outcomeData.demoOrderId,
-        razorpay_payment_id:
+        gateway_order_id: outcomeData.demoOrderId,
+        gateway_payment_id:
           input.outcome === "success"
             ? outcomeData.demoPaymentId
-            : mappedCurrent.razorpay_payment_id,
-        razorpay_signature_verified: false,
+            : mappedCurrent.gateway_payment_id,
+        payment_verified: false,
         paid_at: input.outcome === "success" ? outcomeData.now : mappedCurrent.paid_at,
         payment_failure_reason:
           input.outcome === "success" ? null : outcomeData.failureReason,
@@ -5784,9 +6612,7 @@ export async function processDemoPaymentForBooking(input: {
     }
 
     const found = store.bookings[idx];
-    const sessionAuthorized = found.visitor_id === input.visitorId;
-    const tokenAuthorized = verifyAccessToken(input.accessToken, found.access_token_hash);
-    if (!sessionAuthorized && !tokenAuthorized) {
+    if (!isBookingOwner(found, input)) {
       return { ok: false, status: 403, error: "Access denied for this booking checkout." };
     }
 
@@ -5829,10 +6655,10 @@ export async function processDemoPaymentForBooking(input: {
     found.amount_paid = outcomeData.newAmountPaid;
     found.remaining_balance = outcomeData.newRemainingBalance;
     found.amount_payable_now = outcomeData.newRemainingBalance;
-    found.razorpay_order_id = outcomeData.demoOrderId;
-    found.razorpay_signature_verified = false;
+    found.gateway_order_id = outcomeData.demoOrderId;
+    found.payment_verified = false;
     if (input.outcome === "success") {
-      found.razorpay_payment_id = outcomeData.demoPaymentId;
+      found.gateway_payment_id = outcomeData.demoPaymentId;
       found.paid_at = outcomeData.now;
       found.payment_failure_reason = null;
     } else {

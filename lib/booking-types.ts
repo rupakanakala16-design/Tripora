@@ -242,9 +242,12 @@ export type DemoPaymentMethodId =
   | "upi_qr"
   | "card_credit"
   | "card_debit"
-  | "net_banking";
+  | "net_banking"
+  | "wallet";
 
-export type DemoPaymentOutcome = "success" | "failed" | "pending";
+export type DemoPaymentOutcome = "success" | "failed" | "pending" | "user_dropped";
+
+export type DemoSimulatorStatus = "SUCCESS" | "PENDING" | "USER_DROPPED" | "FAILED";
 
 export interface PaymentTransactionRecord {
   id: string;
@@ -254,13 +257,13 @@ export interface PaymentTransactionRecord {
   payment_method?: string | null;
   is_demo?: boolean;
   payment_plan?: PaymentAttemptPlan;
-  razorpay_order_id: string;
-  razorpay_payment_id?: string | null;
+  order_id: string;
+  payment_id?: string | null;
   amount_paise: number;
   amount_inr: number;
   currency: "INR";
   status: PaymentAttemptStatus;
-  signature_verified: boolean;
+  payment_verified: boolean;
   failure_code?: string | null;
   failure_reason?: string | null;
   paid_at?: string | null;
@@ -301,9 +304,9 @@ export interface BookingRecord {
   amount_paid?: number;
   remaining_balance?: number;
   payment_provider?: string | null;
-  razorpay_order_id?: string | null;
-  razorpay_payment_id?: string | null;
-  razorpay_signature_verified?: boolean;
+  gateway_order_id?: string | null;
+  gateway_payment_id?: string | null;
+  payment_verified?: boolean;
   paid_at?: string | null;
   payment_failure_reason?: string | null;
   payments?: PaymentTransactionRecord[];
@@ -342,6 +345,9 @@ export interface OwnerDashboardMetrics {
   pendingCustomRequests: number;
   paymentsVerified: number;
   pendingPayments: number;
+  realRevenueInr: number;
+  demoTransactionsCount: number;
+  demoVolumeInr: number;
 }
 
 export function formatINR(amount: number): string {
@@ -420,7 +426,9 @@ export function formatPaymentMethodLabel(method?: string | null): string {
     case "card_debit":
       return "Card • Debit Card";
     case "net_banking":
-      return "Net Banking";
+      return "Net Banking (Demo)";
+    case "wallet":
+      return "Wallet (Demo)";
     default:
       return method ? method.replace(/_/g, " ") : "Gateway Payment";
   }

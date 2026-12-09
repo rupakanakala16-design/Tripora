@@ -28,6 +28,7 @@ export async function GET(
     const result = await getAuthorizedBookingById({
       bookingId: id,
       visitorId: auth.visitorId,
+      userId: auth.session.userId,
       accessToken,
     });
 
@@ -93,6 +94,7 @@ export async function PATCH(
     const result = await cancelAuthorizedBooking({
       bookingId: id,
       visitorId: auth.visitorId,
+      userId: auth.session.userId,
       accessToken,
     });
 

@@ -111,6 +111,7 @@ export async function POST(request: NextRequest) {
       outcome,
       failureReason,
       visitorId: auth.visitorId,
+      userId: auth.session.userId,
       accessToken,
     });
 

@@ -3,6 +3,7 @@
 import React, { Suspense, use, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { fetchAuthorizedBookingClient } from "@/lib/booking-checkout-client";
 import {
   formatBookingStatusLabel,
   formatINR,
@@ -19,9 +20,15 @@ function PaymentFailedContent({ bookingId }: { bookingId: string }) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const paramToken = searchParams.get("token") || "";
-  const outcome = searchParams.get("outcome") === "cancelled" ? "cancelled" : "failed";
+  const rawOutcome = searchParams.get("outcome") || "";
+  const outcome: "cancelled" | "user_dropped" | "failed" =
+    rawOutcome === "user_dropped"
+      ? "user_dropped"
+      : rawOutcome === "cancelled"
+        ? "cancelled"
+        : "failed";
   const reason = searchParams.get("reason") || "";
-  const orderId = searchParams.get("orderId") || "";
+  const orderId = searchParams.get("orderId") || searchParams.get("txnid") || "";
   const isDemoMode = searchParams.get("mode") === "demo";
 
   useEffect(() => {
@@ -35,18 +42,14 @@ function PaymentFailedContent({ bookingId }: { bookingId: string }) {
           token = "";
         }
       }
-      const query = token ? `?token=${encodeURIComponent(token)}` : "";
       try {
-        const res = await fetch(`/api/bookings/${encodeURIComponent(bookingId)}${query}`, {
-          cache: "no-store",
-        });
-        const json = await res.json();
+        const result = await fetchAuthorizedBookingClient(bookingId, token);
         if (!active) return;
-        if (!res.ok) {
-          setErrorMsg(json.error || "Unable to load booking.");
+        if (!result.ok || !result.booking) {
+          setErrorMsg(result.error || "Unable to load booking.");
           return;
         }
-        setBooking(json.booking as BookingRecord);
+        setBooking(result.booking);
       } catch {
         if (active) setErrorMsg("Network error loading payment details.");
       } finally {
@@ -94,15 +97,19 @@ function PaymentFailedContent({ bookingId }: { bookingId: string }) {
           <div className="space-y-2 text-center">
             <span className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-rose-500/20 border border-rose-400/45 text-[11px] font-mono uppercase tracking-widest text-rose-200">
               {isDemoMode || booking.payment_provider === "demo_mode"
-                ? "DEMO MODE • SIMULATED PAYMENT FAILED"
+                ? outcome === "user_dropped"
+                  ? "DEMO MODE • USER_DROPPED (CANCELLED BY USER)"
+                  : "DEMO MODE • SIMULATED PAYMENT FAILED"
                 : outcome === "cancelled"
-                  ? "RAZORPAY CHECKOUT CANCELLED"
-                  : "RAZORPAY TEST PAYMENT FAILED"}
+                  ? "CASHFREE SANDBOX CHECKOUT CANCELLED"
+                  : "CASHFREE SANDBOX TEST PAYMENT FAILED"}
             </span>
             <h1 className="font-display font-extrabold text-3xl text-[#FFFDFE]">
-              {outcome === "cancelled"
-                ? "Payment Was Cancelled Before Completion"
-                : "Your Payment Attempt Was Not Completed"}
+              {outcome === "user_dropped"
+                ? "Payment Cancelled by User (USER_DROPPED)"
+                : outcome === "cancelled"
+                  ? "Payment Was Cancelled Before Completion"
+                  : "Your Payment Attempt Was Not Completed"}
             </h1>
             <p className="text-xs sm:text-sm text-[#E8CBD8]/85 max-w-lg mx-auto">
               {reason ||
@@ -153,13 +160,13 @@ function PaymentFailedContent({ bookingId }: { bookingId: string }) {
                 {formatBookingStatusLabel(booking.booking_status)}
               </span>
             </div>
-            {(orderId || booking.razorpay_order_id) && (
+            {(orderId || booking.gateway_order_id) && (
               <div className="sm:col-span-2">
                 <span className="text-[10px] font-mono uppercase text-[#FF9FC7] block">
-                  Last Razorpay Order ID
+                  Last Cashfree Order ID
                 </span>
                 <span className="font-mono text-[#E8CBD8] break-all">
-                  {orderId || booking.razorpay_order_id}
+                  {orderId || booking.gateway_order_id}
                 </span>
               </div>
             )}
@@ -193,7 +200,7 @@ export default function PaymentFailedPage({
   return (
     <main className="relative min-h-screen w-full bg-[#09080B] text-[#FFFDFE] overflow-x-clip">
       <div className="fixed top-0 right-1/4 w-[600px] h-[550px] bg-[radial-gradient(circle,rgba(255,159,199,0.08)_0%,transparent_70%)] rounded-full pointer-events-none" />
-      <BookingHeader subtitle="RAZORPAY TEST PAYMENT STATUS" activeNav="bookings" />
+      <BookingHeader subtitle="CASHFREE SANDBOX TEST PAYMENT STATUS" activeNav="bookings" />
       <Suspense
         fallback={
           <div className="max-w-3xl mx-auto px-6 py-16 text-center text-xs font-mono text-[#E8CBD8]">

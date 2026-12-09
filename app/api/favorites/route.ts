@@ -136,7 +136,10 @@ export async function POST(request: NextRequest) {
         prefer: "resolution=merge-duplicates,return=representation",
         body: {
           visitor_id: visitorId,
-          user_id: isValidUuid(auth.session.userId) ? auth.session.userId : null,
+          user_id:
+            auth.session.authSource === "supabase" && isValidUuid(auth.session.userId)
+              ? auth.session.userId
+              : null,
           destination_id: destination.id,
         },
       }

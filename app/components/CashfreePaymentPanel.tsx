@@ -18,7 +18,7 @@ import {
   type PaymentPlan,
 } from "@/lib/booking-types";
 
-interface RazorpayPaymentPanelProps {
+interface CashfreePaymentPanelProps {
   booking: BookingRecord;
   accessToken?: string | null;
   initialPaymentPlan?: PaymentPlan;
@@ -26,12 +26,12 @@ interface RazorpayPaymentPanelProps {
   showDossierLink?: boolean;
 }
 
-export default function RazorpayPaymentPanel({
+export default function CashfreePaymentPanel({
   booking,
   accessToken,
   initialPaymentPlan,
   showDossierLink = false,
-}: RazorpayPaymentPanelProps) {
+}: CashfreePaymentPanelProps) {
   const [selectedPlan, setSelectedPlan] = useState<PaymentPlan>(
     initialPaymentPlan || booking.payment_plan || "full"
   );
@@ -43,7 +43,9 @@ export default function RazorpayPaymentPanel({
   const amountPaid = Math.max(0, Math.round(Number(booking.amount_paid) || 0));
   const advancePercent = getAdvancePaymentPercent(booking.advance_percent);
   const fullyPaid = isBookingFullyPaid(booking.payment_status);
-  const partiallyPaid = isBookingPartiallyPaid(booking.payment_status) || (amountPaid > 0 && amountPaid < totalAmount);
+  const partiallyPaid =
+    isBookingPartiallyPaid(booking.payment_status) ||
+    (amountPaid > 0 && amountPaid < totalAmount);
 
   const planBreakdown = calculatePaymentAmounts({
     totalAmount,
@@ -69,13 +71,14 @@ export default function RazorpayPaymentPanel({
     return `Pay Now ${formatINR(planBreakdown.amountPayableNow)} →`;
   })();
 
+  const isDemoMode = booking.payment_provider === "demo_mode";
+
   return (
     <section
       id="payment-section"
-      data-testid="razorpay-payment-section"
+      data-testid="cashfree-payment-section"
       className="bento-card-glass p-6 sm:p-8 border-[#FF9FC7]/45 bg-[#140D17]/90 space-y-6"
     >
-
       {/* Section Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/10">
         <div>
@@ -91,12 +94,14 @@ export default function RazorpayPaymentPanel({
             }`}
           >
             {fullyPaid
-              ? "✓ PAID IN FULL (RAZORPAY TEST MODE)"
+              ? isDemoMode
+                ? "✓ PAID IN FULL (DEMO MODE)"
+                : "✓ PAID IN FULL (CASHFREE SANDBOX TEST MODE)"
               : partiallyPaid
                 ? `✓ ${advancePercent}% ADVANCE PAID • BALANCE DUE`
                 : booking.booking_status === "cancelled" || booking.booking_status === "rejected"
                   ? "PAYMENT INELIGIBLE — BOOKING CLOSED"
-                  : "STEP 2 • RAZORPAY TEST MODE PAYMENT"}
+                  : "STEP 2 • CASHFREE SANDBOX (TEST MODE) PAYMENT"}
           </span>
           <h2 className="font-display font-extrabold text-2xl sm:text-3xl text-[#FFFDFE] mt-1">
             {fullyPaid
@@ -127,7 +132,7 @@ export default function RazorpayPaymentPanel({
       {canInitiatePayment && !partiallyPaid && (
         <div className="space-y-2.5">
           <span className="text-[10px] font-mono uppercase tracking-wider text-[#FF9FC7] block">
-            Select Payment Option (Razorpay Test Mode)
+            Select Payment Option (Cashfree Sandbox • TEST MODE)
           </span>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <button
@@ -331,16 +336,17 @@ export default function RazorpayPaymentPanel({
         <div className="text-xs text-[#E8CBD8]/80 max-w-xl">
           {fullyPaid ? (
             <span>
-              Paid {formatINR(totalAmount)} via Razorpay Test Mode (Payment ID:{" "}
+              Paid {formatINR(totalAmount)} via{" "}
+              {isDemoMode ? "Demo Checkout (Simulated)" : "Cashfree Sandbox (TEST MODE)"} (Ref:{" "}
               <strong className="text-[#FFFDFE] font-mono">
-                {booking.razorpay_payment_id || "Verified"}
+                {booking.gateway_payment_id || booking.gateway_order_id || "Verified"}
               </strong>
               ).
             </span>
           ) : partiallyPaid ? (
             <span>
               Advance deposit of <strong className="text-emerald-200">{formatINR(amountPaid)}</strong> verified. Pay the remaining balance of{" "}
-              <strong className="text-[#FFD1E3]">{formatINR(planBreakdown.amountPayableNow)}</strong> now via Razorpay Test Mode.
+              <strong className="text-[#FFD1E3]">{formatINR(planBreakdown.amountPayableNow)}</strong> now via Cashfree Sandbox (TEST MODE).
             </span>
           ) : booking.booking_status === "cancelled" || booking.booking_status === "rejected" ? (
             <span>
@@ -352,7 +358,7 @@ export default function RazorpayPaymentPanel({
             </span>
           ) : (
             <span>
-              Clicking Pay Now opens Tripora Payment Method Selection (UPI, Cards &amp; Net Banking) for{" "}
+              Clicking Pay Now opens Tripora Payment Method Selection (UPI, Cards &amp; Net Banking) with Cashfree Sandbox hosted checkout for{" "}
               <strong className="text-[#FFD1E3]">{formatINR(planBreakdown.amountPayableNow)}</strong>.
             </span>
           )}
@@ -401,7 +407,7 @@ export default function RazorpayPaymentPanel({
       {booking.payments && booking.payments.length > 0 && (
         <div className="pt-3 border-t border-white/10 space-y-2">
           <span className="text-[10px] font-mono uppercase tracking-wider text-[#FF9FC7] block">
-            Razorpay Test Transaction Attempts ({booking.payments.length})
+            Payment Transaction Attempts • TEST / DEMO ({booking.payments.length})
           </span>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono">
             {booking.payments.slice(0, 6).map((p) => (
@@ -411,20 +417,24 @@ export default function RazorpayPaymentPanel({
               >
                 <div className="min-w-0">
                   <span className="text-[#FFD1E3] text-[10px] uppercase block">
-                    {p.is_demo || p.provider === "demo_mode" ? "[DEMO] " : ""}
+                    {p.is_demo || p.provider === "demo_mode"
+                      ? "[DEMO] "
+                      : p.provider === "cashfree_sandbox"
+                        ? "[CASHFREE SANDBOX TEST] "
+                        : "[HISTORICAL TEST] "}
                     {p.payment_method ? `${formatPaymentMethodLabel(p.payment_method)} • ` : ""}
                     {formatPaymentPlanLabel(p.payment_plan, advancePercent)} •{" "}
                     {formatINR(p.amount_inr)}
                   </span>
-                  <span className="text-[#FFFDFE] block truncate">{p.razorpay_order_id}</span>
-                  {p.razorpay_payment_id && (
+                  <span className="text-[#FFFDFE] block truncate">{p.order_id}</span>
+                  {p.payment_id && (
                     <span className="text-[#E8CBD8]/70 text-[10px] block truncate">
-                      {p.razorpay_payment_id}
+                      {p.payment_id}
                     </span>
                   )}
                 </div>
                 <span className="px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/15 uppercase text-[10px] text-[#FFD1E3] flex-shrink-0">
-                  {p.status}
+                  {p.failure_code === "USER_DROPPED" ? "USER_DROPPED" : p.status}
                 </span>
               </div>
             ))}

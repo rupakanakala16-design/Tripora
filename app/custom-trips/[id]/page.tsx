@@ -20,7 +20,7 @@ import { resolveDestinationImage } from "@/lib/destinations";
 import BookingHeader from "../../components/BookingHeader";
 import BookingSummaryCard from "../../components/BookingSummaryCard";
 import ItineraryDayCard from "../../components/ItineraryDayCard";
-import RazorpayPaymentPanel from "../../components/RazorpayPaymentPanel";
+import CashfreePaymentPanel from "../../components/CashfreePaymentPanel";
 import TravellerDetailsForm, { type TravellerFormState } from "../../components/TravellerDetailsForm";
 
 function makeQuoteBookingIdempotencyKey(quotationId: string): string {
@@ -662,7 +662,7 @@ export default function CustomerQuotationDetailPage() {
                 </h2>
                 {savedBooking && (
                   <div ref={paymentSectionRef}>
-                    <RazorpayPaymentPanel
+                    <CashfreePaymentPanel
                       booking={savedBooking}
                       accessToken={savedAccessToken}
                       initialPaymentPlan={selectedPaymentPlan}

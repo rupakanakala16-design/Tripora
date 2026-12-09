@@ -265,7 +265,7 @@ function OwnerBookingsTableContent({ onUnauthorized }: { onUnauthorized: () => v
                   <th className="py-4 px-4">Guests</th>
                   <th className="py-4 px-4">Amount</th>
                   <th className="py-4 px-4">Booking Status</th>
-                  <th className="py-4 px-4">Payment &amp; Razorpay Ref</th>
+                  <th className="py-4 px-4">Payment &amp; Gateway Ref</th>
                   <th className="py-4 px-4">Created</th>
                   <th className="py-4 px-4 text-right">Action</th>
                 </tr>
@@ -338,11 +338,12 @@ function OwnerBookingsTableContent({ onUnauthorized }: { onUnauthorized: () => v
                                 : "bg-white/[0.06] border-white/15 text-[#E8CBD8]"
                         }`}
                       >
+                        {b.payment_provider === "demo_mode" ? "[DEMO] " : ""}
                         {formatPaymentStatusLabel(b.payment_status)}
                       </span>
-                      {(b.razorpay_payment_id || b.razorpay_order_id) && (
+                      {(b.gateway_payment_id || b.gateway_order_id) && (
                         <span className="text-[10px] font-mono text-[#E8CBD8]/70 block mt-1">
-                          {b.razorpay_payment_id || b.razorpay_order_id}
+                          {b.gateway_payment_id || b.gateway_order_id}
                         </span>
                       )}
                       {b.paid_at && (
@@ -403,9 +404,9 @@ function OwnerBookingsTableContent({ onUnauthorized }: { onUnauthorized: () => v
                       {formatPaymentPlanLabel(b.payment_plan, b.advance_percent)} • Paid{" "}
                       {formatINR(b.amount_paid ?? 0)} • Bal {formatINR(b.remaining_balance ?? 0)}
                     </span>
-                    {(b.razorpay_payment_id || b.razorpay_order_id) && (
+                    {(b.gateway_payment_id || b.gateway_order_id) && (
                       <span className="text-[10px] text-[#E8CBD8]/75 block">
-                        Ref: {b.razorpay_payment_id || b.razorpay_order_id}
+                        Ref: {b.gateway_payment_id || b.gateway_order_id}
                       </span>
                     )}
                     {b.paid_at && (
