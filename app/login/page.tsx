@@ -1,6 +1,7 @@
 "use client";
 
 import React, { Suspense, useEffect, useState } from "react";
+import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import { sanitizeInternalRedirect } from "@/lib/auth-edge";
 
@@ -301,46 +302,10 @@ function LoginContent() {
   };
 
   return (
-    <main className="relative min-h-screen w-full overflow-hidden flex flex-col justify-between m-0 font-[family-name:var(--font-poppins)]">
-      {/* Full-Screen Tropical Sunset & Turquoise Ocean Background (sharp, unblurred, gentle zoom) */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 animate-login-bg-zoom"
-        style={{
-          backgroundImage: "url('/images/tripora-login-background.jpg')",
-          backgroundSize: "cover",
-          backgroundPosition: "center",
-          backgroundRepeat: "no-repeat",
-        }}
-      />
-
-      {/* Very subtle edge vignette only for top-left white logo legibility while preserving full beach colors */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 bg-gradient-to-br from-[#082B33]/35 via-transparent to-[#3B264E]/22"
-      />
-
-      {/* Main Responsive Split Container: Top-Left Branding + Right Vertically Centered Card */}
-      <div className="relative z-10 w-full max-w-7xl mx-auto min-h-screen px-5 sm:px-10 lg:px-14 py-7 sm:py-10 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-7 lg:gap-12">
-        {/* Top-Left Brand Identity */}
-        <div className="lg:self-start lg:pt-2 flex flex-col items-start space-y-1.5">
-          <div className="inline-flex items-center gap-2.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#FFC857] shadow-[0_0_12px_rgba(255,200,87,0.95)] ring-2 ring-[#FFD0D9]/60" />
-            <span className="font-[family-name:var(--font-playfair)] font-bold text-2xl sm:text-3xl tracking-[0.22em] uppercase text-[#FFFFFF] drop-shadow-[0_2px_10px_rgba(8,40,48,0.55)]">
-              TRIPORA
-            </span>
-          </div>
-          <p className="italic text-sm sm:text-base tracking-wide text-[#FFD0D9] drop-shadow-[0_2px_10px_rgba(8,40,48,0.6)] pl-5">
-            Discover. Explore. Experience.
-          </p>
-        </div>
-
-        {/* Right-Aligned Vertically Centered Login Card */}
-        <div className="w-full flex justify-center lg:justify-end flex-1 lg:flex-initial items-center">
-          <section
-            data-testid="login-glass-card"
-            className="animate-login-card-enter w-full max-w-[446px] rounded-[28px] bg-[#FFFFFF]/[0.94] backdrop-blur-md border border-[#16B8B0]/35 shadow-[0_26px_75px_rgba(8,52,64,0.28),0_0_0_1px_rgba(255,208,217,0.35)] px-6 py-7 sm:px-9 sm:py-9 text-[#263238]"
-          >
+    <section
+      data-testid="login-glass-card"
+      className="animate-login-card-enter w-full max-w-[446px] rounded-[28px] bg-[#FFFFFF]/[0.94] backdrop-blur-md border border-[#16B8B0]/35 shadow-[0_26px_75px_rgba(8,52,64,0.28),0_0_0_1px_rgba(255,208,217,0.35)] px-6 py-7 sm:px-9 sm:py-9 text-[#263238]"
+    >
             {/* Subtle top tropical accent strip */}
             <div
               aria-hidden="true"
@@ -424,7 +389,7 @@ function LoginContent() {
                 {/* Divider */}
                 <div className="relative flex items-center py-1" aria-hidden="true">
                   <div className="flex-grow border-t border-[#E6ECEE]" />
-                  <span className="mx-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-[#7D8B91]">
+                  <span className="mx-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-[#59646A]">
                     OR CONTINUE WITH EMAIL
                   </span>
                   <div className="flex-grow border-t border-[#E6ECEE]" />
@@ -462,7 +427,7 @@ function LoginContent() {
                         type="button"
                         data-testid="forgot-password-link"
                         onClick={() => switchMode("forgot")}
-                        className="text-xs font-medium text-[#D9698C] hover:text-[#087F83] transition-colors cursor-pointer"
+                        className="min-h-[24px] inline-flex items-center text-xs font-medium text-[#AD3259] hover:text-[#05676B] transition-colors cursor-pointer"
                       >
                         Forgot Password?
                       </button>
@@ -479,14 +444,14 @@ function LoginContent() {
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="Enter your password"
-                        className={`${INPUT_CLASS} pr-16`}
+                        className={`${INPUT_CLASS} pr-[72px]`}
                       />
                       <button
                         type="button"
                         data-testid="toggle-password-visibility"
                         onClick={() => setShowPassword((prev) => !prev)}
                         aria-label={showPassword ? "Hide password" : "Show password"}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 px-2.5 py-1 rounded-lg bg-[#F0F7F7] hover:bg-[#FFD0D9]/60 text-[10px] font-semibold uppercase tracking-wider text-[#087F83] transition-colors cursor-pointer"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 min-h-[28px] min-w-[48px] px-3 py-1 inline-flex items-center justify-center rounded-lg bg-[#F0F7F7] hover:bg-[#FFD0D9]/60 text-[10px] font-semibold uppercase tracking-wider text-[#05676B] transition-colors cursor-pointer"
                       >
                         {showPassword ? "Hide" : "Show"}
                       </button>
@@ -516,13 +481,13 @@ function LoginContent() {
                 </form>
 
                 {/* Create Account Link */}
-                <div className="pt-2 text-center text-xs text-[#647178]">
+                <div className="pt-2 text-center text-xs text-[#525E65]">
                   <span>Don&apos;t have an account? </span>
                   <button
                     type="button"
                     data-testid="switch-to-signup-btn"
                     onClick={() => switchMode("signup")}
-                    className="font-semibold text-[#087F83] hover:text-[#F28CA8] transition-colors cursor-pointer"
+                    className="min-h-[24px] inline-flex items-center font-semibold text-[#05676B] hover:text-[#AD3259] transition-colors cursor-pointer"
                   >
                     Create Account
                   </button>
@@ -612,13 +577,13 @@ function LoginContent() {
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="8+ chars (letters & numbers)"
-                        className={`${COMPACT_INPUT_CLASS} pr-16`}
+                        className={`${COMPACT_INPUT_CLASS} pr-[72px]`}
                       />
                       <button
                         type="button"
                         onClick={() => setShowPassword((prev) => !prev)}
                         aria-label={showPassword ? "Hide password" : "Show password"}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 px-2.5 py-1 rounded-lg bg-[#F0F7F7] hover:bg-[#FFD0D9]/60 text-[10px] font-semibold uppercase tracking-wider text-[#087F83] transition-colors cursor-pointer"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 min-h-[28px] min-w-[48px] px-3 py-1 inline-flex items-center justify-center rounded-lg bg-[#F0F7F7] hover:bg-[#FFD0D9]/60 text-[10px] font-semibold uppercase tracking-wider text-[#05676B] transition-colors cursor-pointer"
                       >
                         {showPassword ? "Hide" : "Show"}
                       </button>
@@ -635,13 +600,13 @@ function LoginContent() {
                   </button>
                 </form>
 
-                <div className="pt-2 text-center text-xs text-[#647178]">
+                <div className="pt-2 text-center text-xs text-[#525E65]">
                   <span>Already have an account? </span>
                   <button
                     type="button"
                     data-testid="switch-to-login-btn"
                     onClick={() => switchMode("login")}
-                    className="font-semibold text-[#087F83] hover:text-[#F28CA8] transition-colors cursor-pointer"
+                    className="min-h-[24px] inline-flex items-center font-semibold text-[#05676B] hover:text-[#AD3259] transition-colors cursor-pointer"
                   >
                     Sign In
                   </button>
@@ -688,7 +653,7 @@ function LoginContent() {
                   <button
                     type="button"
                     onClick={() => switchMode("login")}
-                    className="font-semibold text-[#087F83] hover:text-[#F28CA8] transition-colors cursor-pointer"
+                    className="min-h-[24px] inline-flex items-center font-semibold text-[#05676B] hover:text-[#AD3259] transition-colors cursor-pointer"
                   >
                     ← Back to Sign In
                   </button>
@@ -696,31 +661,62 @@ function LoginContent() {
               </div>
             )}
           </section>
-        </div>
-      </div>
-    </main>
   );
 }
 
 export default function LoginPage() {
   return (
-    <Suspense
-      fallback={
-        <main
-          className="min-h-screen w-full flex items-center justify-center p-6 font-[family-name:var(--font-poppins)]"
-          style={{
-            backgroundImage: "url('/images/tripora-login-background.jpg')",
-            backgroundSize: "cover",
-            backgroundPosition: "center",
-          }}
-        >
-          <div className="rounded-3xl bg-white/94 backdrop-blur-md border border-[#16B8B0]/35 px-8 py-6 text-xs font-medium text-[#087F83] shadow-xl">
-            Loading Tripora login...
+    <main className="relative min-h-screen w-full overflow-hidden flex flex-col justify-between m-0 font-[family-name:var(--font-poppins)]">
+      {/* Full-Screen Tropical Sunset & Turquoise Ocean Background (sharp, unblurred, gentle zoom) */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 overflow-hidden animate-login-bg-zoom"
+      >
+        <Image
+          src="/images/tripora-login-background.jpg"
+          alt=""
+          fill
+          priority
+          sizes="100vw"
+          quality={75}
+          className="object-cover object-center"
+        />
+      </div>
+
+      {/* Very subtle edge vignette only for top-left white logo legibility while preserving full beach colors */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 bg-gradient-to-br from-[#082B33]/35 via-transparent to-[#3B264E]/22"
+      />
+
+      {/* Main Responsive Split Container: Top-Left Branding + Right Vertically Centered Card */}
+      <div className="relative z-10 w-full max-w-7xl mx-auto min-h-screen px-5 sm:px-10 lg:px-14 py-7 sm:py-10 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-7 lg:gap-12">
+        {/* Top-Left Brand Identity */}
+        <div className="lg:self-start lg:pt-2 flex flex-col items-start space-y-1.5">
+          <div className="inline-flex items-center gap-2.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#FFC857] shadow-[0_0_12px_rgba(255,200,87,0.95)] ring-2 ring-[#FFD0D9]/60" />
+            <span className="font-[family-name:var(--font-playfair)] font-bold text-2xl sm:text-3xl tracking-[0.22em] uppercase text-[#FFFFFF] drop-shadow-[0_2px_10px_rgba(8,40,48,0.55)]">
+              TRIPORA
+            </span>
           </div>
-        </main>
-      }
-    >
-      <LoginContent />
-    </Suspense>
+          <p className="italic text-sm sm:text-base tracking-wide text-[#FFD0D9] drop-shadow-[0_2px_10px_rgba(8,40,48,0.6)] pl-5">
+            Discover. Explore. Experience.
+          </p>
+        </div>
+
+        {/* Right-Aligned Vertically Centered Login Card */}
+        <div className="w-full flex justify-center lg:justify-end flex-1 lg:flex-initial items-center">
+          <Suspense
+            fallback={
+              <div className="w-full max-w-[446px] min-h-[560px] flex items-center justify-center rounded-[28px] bg-[#FFFFFF]/[0.94] backdrop-blur-md border border-[#16B8B0]/35 px-8 py-12 text-center text-xs font-medium text-[#087F83] shadow-xl">
+                Loading Tripora login...
+              </div>
+            }
+          >
+            <LoginContent />
+          </Suspense>
+        </div>
+      </div>
+    </main>
   );
 }

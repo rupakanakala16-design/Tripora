@@ -451,17 +451,25 @@ export default function AgraDestinationExplorer() {
         // Milestone anchor frames first
         [15, 30, 45, 60, 75, 90, 105, 119].forEach((f) => loadSingleFrame(f, undefined, true));
 
-        // Progressive background batching (4 frames per idle step)
+        // Progressive background batching (2-3 frames per idle step)
         let batchStart = 1;
+        const batchStep = typeof window !== "undefined" && window.innerWidth < 768 ? 2 : 4;
         const preloadAll = () => {
           if (isUnmountedRef.current || batchStart >= TOTAL_TAJ_FRAMES) return;
-          const batchEnd = Math.min(batchStart + 4, TOTAL_TAJ_FRAMES);
+          const batchEnd = Math.min(batchStart + batchStep, TOTAL_TAJ_FRAMES);
           for (let i = batchStart; i < batchEnd; i++) {
             loadSingleFrame(i);
           }
           batchStart = batchEnd;
           if (batchStart < TOTAL_TAJ_FRAMES) {
-            preloadTimer = setTimeout(preloadAll, 40);
+            if ("requestIdleCallback" in window) {
+              (window as unknown as { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback(
+                preloadAll,
+                { timeout: 350 }
+              );
+            } else {
+              preloadTimer = setTimeout(preloadAll, 75);
+            }
           }
         };
         preloadAll();
@@ -516,7 +524,7 @@ export default function AgraDestinationExplorer() {
               preloadObserver?.disconnect();
             }
           },
-          { rootMargin: "700px 0px" }
+          { rootMargin: "300px 0px" }
         );
         preloadObserver.observe(outerContainerRef.current);
 
@@ -606,8 +614,8 @@ export default function AgraDestinationExplorer() {
             src="/destinations/agra-beach-sunset.jpg"
             alt="Agra tropical ocean sunset beach"
             fill
-            priority
-            quality={95}
+            loading="lazy"
+            quality={75}
             sizes="100vw"
             className="object-cover object-center filter brightness-[0.70] saturate-[1.12]"
           />
@@ -702,9 +710,9 @@ export default function AgraDestinationExplorer() {
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <h4 className="font-display font-bold text-sm sm:text-base text-white tracking-tight truncate">
+                      <h3 className="font-display font-bold text-sm sm:text-base text-white tracking-tight truncate">
                         Taj Mahal
-                      </h4>
+                      </h3>
                       <span className="text-[9px] font-mono text-[#FFAFD2] uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#6B224F]/70 border border-[#FF78B4]/30 font-semibold whitespace-nowrap">
                         7 WONDERS
                       </span>

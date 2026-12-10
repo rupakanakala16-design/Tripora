@@ -1,11 +1,24 @@
 "use client";
 
 import React, { useState, useRef, useEffect, useCallback } from "react";
+import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
-import AgraDestinationExplorer from "./components/AgraDestinationExplorer";
 import CustomerAccountMenu from "./components/CustomerAccountMenu";
 import ItineraryDayCard from "./components/ItineraryDayCard";
+
+const AgraDestinationExplorer = dynamic(
+  () => import("./components/AgraDestinationExplorer"),
+  {
+    loading: () => (
+      <section
+        id="explore"
+        aria-hidden="true"
+        className="relative w-full min-h-[92vh] lg:h-[100vh] bg-[#0A070D]"
+      />
+    ),
+  }
+);
 import {
   HERO_FEATURED_IDS,
   INITIAL_DESTINATIONS,
@@ -334,7 +347,7 @@ export default function Home() {
     };
 
     // Decode via fetch -> Blob -> createImageBitmap (bypasses GpuImageDecodeCache/LazyPixelRef completely)
-    const MAX_CONCURRENT_DECODES = 4;
+    const MAX_CONCURRENT_DECODES = isMobileViewport ? 2 : 3;
     let activeLoads = 0;
     const pendingQueue: { index: number; priority: boolean; onReady?: () => void }[] = [];
     const queuedSet = new Set<number>();
@@ -463,18 +476,15 @@ export default function Home() {
       true
     );
 
-    // 2. Load initial nearby cluster (frames 1 to 8) + milestone anchors for rapid scrubbing
-    for (let i = 1; i <= 8; i++) {
-      loadFrame(i, undefined, true);
-    }
-    [15, 30, 45, 60, 77].forEach((f) => loadFrame(f));
-
-    // 3. Progressively preload remaining frames in gentle idle batches
-    let currentBatch = 9;
+    // 2. Defer cluster + idle preloading slightly past initial interactive paint to reduce main-thread TBT;
+    // any scroll event immediately prioritizes nearby frames via handleScroll.
+    let currentBatch = 1;
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let preloadStarted = false;
+    const batchSize = isMobileViewport ? 2 : 4;
     const preloadBatch = () => {
       if (isUnmounted || currentBatch >= TOTAL_FRAMES) return;
-      const end = Math.min(currentBatch + 4, TOTAL_FRAMES);
+      const end = Math.min(currentBatch + batchSize, TOTAL_FRAMES);
       for (let i = currentBatch; i < end; i++) {
         loadFrame(i);
       }
@@ -483,14 +493,20 @@ export default function Home() {
         if ("requestIdleCallback" in window) {
           (window as unknown as { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback(
             preloadBatch,
-            { timeout: 250 }
+            { timeout: 600 }
           );
         } else {
-          idleTimer = setTimeout(preloadBatch, 45);
+          idleTimer = setTimeout(preloadBatch, isMobileViewport ? 140 : 60);
         }
       }
     };
-    idleTimer = setTimeout(preloadBatch, 120);
+    const startBackgroundPreload = () => {
+      if (preloadStarted || isUnmounted) return;
+      preloadStarted = true;
+      [15, 30, 45, 60, 77].forEach((f) => loadFrame(f));
+      preloadBatch();
+    };
+    idleTimer = setTimeout(startBackgroundPreload, isMobileViewport ? 2200 : 1100);
 
     // RequestAnimationFrame Adaptive Lerp Loop
     const loop = () => {
@@ -551,7 +567,10 @@ export default function Home() {
       targetProgressRef.current = progress;
 
       const targetFrame = Math.round(progress * (TOTAL_FRAMES - 1));
-      prioritizeFramesAround(targetFrame);
+      if (scrolled > 8 || preloadStarted) {
+        startBackgroundPreload();
+        prioritizeFramesAround(targetFrame);
+      }
 
       wakeLoop();
     };
@@ -858,9 +877,9 @@ export default function Home() {
                 <div className="flex flex-row items-center justify-between gap-4 sm:gap-5">
                   <div className="flex-1 min-w-0 space-y-2">
                     <div>
-                      <h3 className="font-display font-bold text-xl sm:text-2xl text-[#FFFDFE] tracking-tight leading-tight">
+                      <h2 className="font-display font-bold text-xl sm:text-2xl text-[#FFFDFE] tracking-tight leading-tight">
                         {activeDestination.name}
-                      </h3>
+                      </h2>
                       <p className="text-xs text-[#E8CBD8] tracking-wide mt-0.5">
                         {activeDestination.region}
                       </p>
@@ -1657,6 +1676,7 @@ export default function Home() {
                     src="/tripora-culture.jpg"
                     alt="Traditional Kyoto tea house veranda with cherry blossoms"
                     fill
+                    sizes="(max-width: 1024px) 45vw, 160px"
                     className="object-cover object-left group-hover:scale-105 transition-transform duration-500"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-[#09080B]/90 via-transparent to-transparent" />
@@ -1671,6 +1691,7 @@ export default function Home() {
                     src="/tripora-culture.jpg"
                     alt="Lantern-lit Arashiyama bamboo forest corridor"
                     fill
+                    sizes="(max-width: 1024px) 45vw, 160px"
                     className="object-cover object-right group-hover:scale-105 transition-transform duration-500"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-[#09080B]/90 via-transparent to-transparent" />
@@ -1841,6 +1862,7 @@ export default function Home() {
                     src="/tripora-paris.jpg"
                     alt="Paris spring twilight with blooming sakura and Eiffel Tower"
                     fill
+                    sizes="128px"
                     className="object-cover group-hover:scale-105 transition-transform duration-500"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-[#09080B]/60 via-transparent to-transparent" />
@@ -1867,7 +1889,7 @@ export default function Home() {
                 <div className="flex items-center -space-x-2 mt-4">
                   {["/preset-crystal.jpg", "/travel-poster.jpg", "/preset-cyberpunk.jpg"].map((src, i) => (
                     <div key={i} className="relative w-8 h-8 rounded-full border-2 border-[#150B17] overflow-hidden">
-                      <Image src={src} alt="Travel guide" fill className="object-cover" />
+                      <Image src={src} alt="Travel guide" fill sizes="32px" className="object-cover" />
                     </div>
                   ))}
                   <div className="w-8 h-8 rounded-full border-2 border-[#150B17] bg-[#351D32] text-[10px] font-bold text-[#FFD1E3] flex items-center justify-center">
@@ -1897,6 +1919,7 @@ export default function Home() {
                   src="/tripora-swiss.jpg"
                   alt="Swiss Alps Alpine lake at twilight with pink Alpenglow"
                   fill
+                  sizes="(max-width: 1024px) 100vw, 320px"
                   className="object-cover group-hover:scale-105 transition-transform duration-500"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-[#09080B]/80 via-transparent to-transparent" />
