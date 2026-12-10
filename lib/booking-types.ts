@@ -348,6 +348,11 @@ export interface OwnerDashboardMetrics {
   realRevenueInr: number;
   demoTransactionsCount: number;
   demoVolumeInr: number;
+  totalCustomers: number;
+  totalPackages: number;
+  activePackages: number;
+  totalDestinations: number;
+  activeDestinations: number;
 }
 
 export function formatINR(amount: number): string {

@@ -10,7 +10,7 @@ export async function GET(
     const { slug } = await context.params;
     const { searchParams } = new URL(request.url);
     const wantsPreview = searchParams.get("preview") === "1";
-    const isOwnerPreview = wantsPreview && verifyOwnerSession(request);
+    const isOwnerPreview = wantsPreview && Boolean(await verifyOwnerSession(request));
 
     const { pkg, source } = await getTravelPackageBySlug(slug, {
       includeUnpublished: isOwnerPreview,

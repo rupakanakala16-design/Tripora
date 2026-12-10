@@ -3,14 +3,14 @@ import {
   getTravelPackageBySlug,
   updateOwnerTravelPackage,
 } from "@/lib/booking-store";
-import { verifyOwnerSession } from "@/lib/owner-auth";
+import { ownerAuthFailureResponse, verifyOwnerSession } from "@/lib/owner-auth";
 
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  if (!verifyOwnerSession(request)) {
-    return NextResponse.json({ error: "Owner authentication required." }, { status: 401 });
+  if (!(await verifyOwnerSession(request))) {
+    return ownerAuthFailureResponse(request);
   }
 
   const { id } = await context.params;
@@ -25,8 +25,8 @@ export async function PATCH(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  if (!verifyOwnerSession(request)) {
-    return NextResponse.json({ error: "Owner authentication required." }, { status: 401 });
+  if (!(await verifyOwnerSession(request))) {
+    return ownerAuthFailureResponse(request);
   }
 
   try {

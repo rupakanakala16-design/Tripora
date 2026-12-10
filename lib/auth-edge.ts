@@ -1,6 +1,7 @@
 // Edge + Node compatible Web Crypto session token helpers for Tripora customer auth.
 
 export const CUSTOMER_AUTH_COOKIE = "tripora_auth_session";
+export const OWNER_SESSION_COOKIE = "tripora_owner_session";
 export const SUPABASE_ACCESS_COOKIE = "tripora_sb_access";
 export const SUPABASE_REFRESH_COOKIE = "tripora_sb_refresh";
 export const OAUTH_PKCE_COOKIE = "tripora_oauth_pkce";
@@ -15,6 +16,17 @@ export interface CustomerSessionPayload {
   role: "customer";
   visitorId: string;
   rememberMe: boolean;
+  iat: number;
+  exp: number;
+}
+
+export interface OwnerSessionPayload {
+  userId: string;
+  email: string;
+  fullName: string;
+  avatarUrl: string | null;
+  authProvider: "google";
+  role: "owner" | "admin";
   iat: number;
   exp: number;
 }
@@ -129,6 +141,73 @@ export async function verifyCustomerSessionCookie(
   }
 }
 
+export async function signOwnerSessionCookie(
+  payload: OwnerSessionPayload
+): Promise<string> {
+  const enc = new TextEncoder();
+  const encodedPayload = toBase64Url(enc.encode(JSON.stringify(payload)));
+  const key = await importHmacKey();
+  const sigBuf = await crypto.subtle.sign("HMAC", key, enc.encode(encodedPayload));
+  const sig = toBase64Url(new Uint8Array(sigBuf));
+  return `${encodedPayload}.${sig}`;
+}
+
+export async function verifyOwnerSessionCookie(
+  rawCookie: string | undefined | null
+): Promise<OwnerSessionPayload | null> {
+  if (!rawCookie) return null;
+  const parts = rawCookie.split(".");
+  if (parts.length !== 2) return null;
+  const [encodedPayload, receivedSig] = parts;
+  if (!encodedPayload || !receivedSig) return null;
+
+  try {
+    const enc = new TextEncoder();
+    const key = await importHmacKey();
+    const sigBytes = fromBase64Url(receivedSig);
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      key,
+      sigBytes.buffer.slice(sigBytes.byteOffset, sigBytes.byteOffset + sigBytes.byteLength) as ArrayBuffer,
+      enc.encode(encodedPayload)
+    );
+    if (!valid) return null;
+
+    const jsonStr = new TextDecoder().decode(fromBase64Url(encodedPayload));
+    const parsed = JSON.parse(jsonStr) as Partial<OwnerSessionPayload>;
+
+    if (
+      !parsed ||
+      typeof parsed.userId !== "string" ||
+      typeof parsed.email !== "string" ||
+      (parsed.role !== "owner" && parsed.role !== "admin") ||
+      typeof parsed.exp !== "number"
+    ) {
+      return null;
+    }
+
+    if (parsed.exp <= Math.floor(Date.now() / 1000)) {
+      return null;
+    }
+
+    return {
+      userId: parsed.userId,
+      email: parsed.email,
+      fullName:
+        typeof parsed.fullName === "string" && parsed.fullName
+          ? parsed.fullName
+          : parsed.email.split("@")[0] || "Owner",
+      avatarUrl: typeof parsed.avatarUrl === "string" ? parsed.avatarUrl : null,
+      authProvider: "google",
+      role: parsed.role,
+      iat: typeof parsed.iat === "number" ? parsed.iat : 0,
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function sanitizeInternalRedirect(raw: string | null | undefined, fallback = "/"): string {
   if (!raw || typeof raw !== "string") return fallback;
   const trimmed = raw.trim();
@@ -137,7 +216,31 @@ export function sanitizeInternalRedirect(raw: string | null | undefined, fallbac
     return fallback;
   }
   const lower = trimmed.toLowerCase();
-  if (lower.startsWith("/login") || lower.startsWith("/auth/callback") || lower.includes("javascript:")) {
+  if (
+    lower.startsWith("/login") ||
+    lower.startsWith("/owner") ||
+    lower.startsWith("/auth/callback") ||
+    lower.includes("javascript:")
+  ) {
+    return fallback;
+  }
+  return trimmed;
+}
+
+export function sanitizeOwnerRedirect(raw: string | null | undefined, fallback = "/owner"): string {
+  if (!raw || typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/")) return fallback;
+  if (trimmed.startsWith("//") || trimmed.startsWith("/\\") || trimmed.includes("\\")) {
+    return fallback;
+  }
+  const lower = trimmed.toLowerCase();
+  if (
+    lower === "/owner/login" ||
+    lower.startsWith("/owner/login?") ||
+    !lower.startsWith("/owner") ||
+    lower.includes("javascript:")
+  ) {
     return fallback;
   }
   return trimmed;

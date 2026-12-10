@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyOwnerSession } from "@/lib/owner-auth";
+import { ownerAuthFailureResponse, verifyOwnerSession } from "@/lib/owner-auth";
 import { storeValidatedImage } from "@/lib/upload-storage";
 
 export async function POST(request: NextRequest) {
-  if (!verifyOwnerSession(request)) {
-    return NextResponse.json({ error: "Owner authentication required." }, { status: 401 });
+  if (!(await verifyOwnerSession(request))) {
+    return ownerAuthFailureResponse(request);
   }
 
   try {

@@ -9,6 +9,7 @@ import {
   SUPABASE_ACCESS_COOKIE,
   SUPABASE_REFRESH_COOKIE,
   sanitizeInternalRedirect,
+  sanitizeOwnerRedirect,
   signCustomerSessionCookie,
   verifyCustomerSessionCookie,
   type CustomerSessionPayload,
@@ -172,26 +173,66 @@ interface SupabaseTokenResponse {
   message?: string;
 }
 
+async function revokeSupabaseAccessToken(accessToken: string | undefined | null): Promise<void> {
+  const sb = getSupabaseAuthBase();
+  if (!sb || !accessToken) return;
+  try {
+    await fetch(`${sb.url}/auth/v1/logout`, {
+      method: "POST",
+      headers: {
+        apikey: sb.anonKey,
+        Authorization: `Bearer ${accessToken}`,
+      },
+      cache: "no-store",
+    });
+  } catch {
+    // Ignore remote revoke errors
+  }
+}
+
+async function getProfileByUserIdFromDb(userId: string): Promise<{
+  id: string;
+  email: string | null;
+  full_name: string | null;
+  phone: string | null;
+  avatar_url: string | null;
+  role: string | null;
+} | null> {
+  if (!isSupabaseWriteConfigured()) {
+    return null;
+  }
+  const res = await supabaseRest<
+    Array<{
+      id: string;
+      email: string | null;
+      full_name: string | null;
+      phone: string | null;
+      avatar_url: string | null;
+      role: string | null;
+    }>
+  >(
+    `profiles?id=eq.${encodeURIComponent(userId)}&select=id,email,full_name,phone,avatar_url,role`,
+    { requireWriteKey: true }
+  );
+  return res.ok && Array.isArray(res.data) && res.data.length > 0 ? res.data[0] : null;
+}
+
 async function syncCustomerProfileInDb(input: {
   id: string;
   email: string;
   fullName: string;
   avatarUrl: string | null;
   authProvider: "google" | "email";
-}): Promise<{ phone: string | null }> {
+}): Promise<{ phone: string | null; role: "customer" | "owner" | "admin" }> {
   if (!isSupabaseWriteConfigured()) {
-    return { phone: null };
+    return { phone: null, role: "customer" };
   }
 
-  // Always enforce customer role during login/signup so customers cannot escalate privileges.
-  const existingRes = await supabaseRest<Array<{ id: string; full_name: string | null; phone: string | null; avatar_url: string | null }>>(
-    `profiles?id=eq.${encodeURIComponent(input.id)}&select=id,full_name,phone,avatar_url`,
-    { requireWriteKey: true }
-  );
-
+  // Always preserve existing DB role and default new public signups strictly to customer.
+  const existing = await getProfileByUserIdFromDb(input.id);
   const nowIso = new Date().toISOString();
-  if (existingRes.ok && Array.isArray(existingRes.data) && existingRes.data.length > 0) {
-    const existing = existingRes.data[0];
+
+  if (existing) {
     await supabaseRest(
       `profiles?id=eq.${encodeURIComponent(input.id)}`,
       {
@@ -207,7 +248,9 @@ async function syncCustomerProfileInDb(input: {
         },
       }
     );
-    return { phone: existing.phone ?? null };
+    const preservedRole =
+      existing.role === "owner" || existing.role === "admin" ? existing.role : "customer";
+    return { phone: existing.phone ?? null, role: preservedRole };
   }
 
   await supabaseRest("profiles", {
@@ -226,7 +269,7 @@ async function syncCustomerProfileInDb(input: {
     },
   });
 
-  return { phone: null };
+  return { phone: null, role: "customer" };
 }
 
 function deriveUserVisitorId(userId: string): {
@@ -338,11 +381,13 @@ export async function buildGoogleOAuthRedirect(input: {
   request: NextRequest;
   redirectTo: string;
   rememberMe: boolean;
+  portal?: "customer" | "owner";
 }): Promise<
   | { ok: true; authorizeUrl: string; pkceCookieValue: string }
   | { ok: false; status: number; code: string; error: string }
 > {
   const sb = getSupabaseAuthBase();
+  const portal: "customer" | "owner" = input.portal === "owner" ? "owner" : "customer";
   if (!sb) {
     return {
       ok: false,
@@ -371,11 +416,17 @@ export async function buildGoogleOAuthRedirect(input: {
     prompt: "select_account",
   });
 
+  const safeNext =
+    portal === "owner"
+      ? sanitizeOwnerRedirect(input.redirectTo, "/owner")
+      : sanitizeInternalRedirect(input.redirectTo, "/");
+
   const pkceRaw = Buffer.from(
     JSON.stringify({
       verifier: codeVerifier,
-      next: sanitizeInternalRedirect(input.redirectTo, "/"),
+      next: safeNext,
       rememberMe: input.rememberMe,
+      portal,
       iat: Math.floor(Date.now() / 1000),
     }),
     "utf8"
@@ -397,7 +448,7 @@ export async function buildGoogleOAuthRedirect(input: {
 
 export function verifyOAuthPkceCookie(
   request: NextRequest
-): { verifier: string; next: string; rememberMe: boolean } | null {
+): { verifier: string; next: string; rememberMe: boolean; portal: "customer" | "owner" } | null {
   const sb = getSupabaseAuthBase();
   const raw = request.cookies.get(OAUTH_PKCE_COOKIE)?.value;
   if (!raw) return null;
@@ -422,10 +473,15 @@ export function verifyOAuthPkceCookie(
     if (!decoded || typeof decoded.verifier !== "string") return null;
     const now = Math.floor(Date.now() / 1000);
     if (typeof decoded.iat !== "number" || now - decoded.iat > 900) return null;
+    const portal: "customer" | "owner" = decoded.portal === "owner" ? "owner" : "customer";
     return {
       verifier: decoded.verifier,
-      next: sanitizeInternalRedirect(decoded.next, "/"),
+      next:
+        portal === "owner"
+          ? sanitizeOwnerRedirect(decoded.next, "/owner")
+          : sanitizeInternalRedirect(decoded.next, "/"),
       rememberMe: Boolean(decoded.rememberMe),
+      portal,
     };
   } catch {
     return null;
@@ -436,17 +492,31 @@ export async function exchangeSupabasePkceCode(input: {
   request: NextRequest;
   code: string;
   verifier: string;
+  portal?: "customer" | "owner";
 }): Promise<
   | {
       ok: true;
+      portal: "customer";
       user: PublicCustomerUser;
       accessToken: string;
       refreshToken: string;
       guestCookieToSet: string | null;
     }
-  | { ok: false; status: number; error: string }
+  | {
+      ok: true;
+      portal: "owner";
+      ownerUser: {
+        id: string;
+        email: string;
+        fullName: string;
+        avatarUrl: string | null;
+        role: "owner" | "admin";
+      };
+    }
+  | { ok: false; status: number; code?: string; error: string }
 > {
   const sb = getSupabaseAuthBase();
+  const portal: "customer" | "owner" = input.portal === "owner" ? "owner" : "customer";
   if (!sb) {
     return { ok: false, status: 503, error: "Supabase Auth is not configured." };
   }
@@ -485,6 +555,54 @@ export async function exchangeSupabasePkceCode(input: {
     const avatarUrl = (meta.avatar_url || meta.picture || null) as string | null;
     const provider = json.user.app_metadata?.provider === "google" ? "google" : "email";
 
+    if (portal === "owner") {
+      const existingProfile = await getProfileByUserIdFromDb(json.user.id);
+      if (
+        !existingProfile ||
+        (existingProfile.role !== "owner" && existingProfile.role !== "admin")
+      ) {
+        await revokeSupabaseAccessToken(json.access_token);
+        return {
+          ok: false,
+          status: 403,
+          code: "owner_access_denied",
+          error:
+            "This Google account is not authorized for Owner Portal access. Please sign in through the Customer Portal.",
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      await supabaseRest(
+        `profiles?id=eq.${encodeURIComponent(json.user.id)}`,
+        {
+          method: "PATCH",
+          requireWriteKey: true,
+          body: {
+            email,
+            full_name: existingProfile.full_name || fullName,
+            avatar_url: avatarUrl || existingProfile.avatar_url || null,
+            auth_provider: provider,
+            last_sign_in_at: nowIso,
+            updated_at: nowIso,
+          },
+        }
+      );
+
+      await revokeSupabaseAccessToken(json.access_token);
+
+      return {
+        ok: true,
+        portal: "owner",
+        ownerUser: {
+          id: json.user.id,
+          email,
+          fullName: (existingProfile.full_name || fullName).trim(),
+          avatarUrl: avatarUrl || existingProfile.avatar_url || null,
+          role: existingProfile.role,
+        },
+      };
+    }
+
     const profile = await syncCustomerProfileInDb({
       id: json.user.id,
       email,
@@ -497,6 +615,7 @@ export async function exchangeSupabasePkceCode(input: {
 
     return {
       ok: true,
+      portal: "customer",
       user: {
         id: json.user.id,
         email,

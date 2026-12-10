@@ -1,23 +1,35 @@
 import { NextRequest, NextResponse } from "next/server";
-import { OAUTH_PKCE_COOKIE, sanitizeInternalRedirect } from "@/lib/auth-edge";
+import {
+  OAUTH_PKCE_COOKIE,
+  sanitizeInternalRedirect,
+  sanitizeOwnerRedirect,
+} from "@/lib/auth-edge";
 import { buildGoogleOAuthRedirect, resolveRequestOrigin } from "@/lib/customer-auth";
 
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
-  const redirectTo = sanitizeInternalRedirect(searchParams.get("redirect"), "/");
+  const portal: "customer" | "owner" =
+    searchParams.get("portal") === "owner" ? "owner" : "customer";
+  const redirectTo =
+    portal === "owner"
+      ? sanitizeOwnerRedirect(searchParams.get("redirect"), "/owner")
+      : sanitizeInternalRedirect(searchParams.get("redirect"), "/");
   const rememberMe = searchParams.get("remember") !== "0";
 
   const result = await buildGoogleOAuthRedirect({
     request,
     redirectTo,
     rememberMe,
+    portal,
   });
 
   if (!result.ok) {
-    const errUrl = new URL("/login", resolveRequestOrigin(request));
+    const loginPath = portal === "owner" ? "/owner/login" : "/login";
+    const defaultDest = portal === "owner" ? "/owner" : "/";
+    const errUrl = new URL(loginPath, resolveRequestOrigin(request));
     errUrl.searchParams.set("error", result.code);
     errUrl.searchParams.set("error_description", result.error);
-    if (redirectTo !== "/") {
+    if (redirectTo !== defaultDest) {
       errUrl.searchParams.set("redirect", redirectTo);
     }
     return NextResponse.redirect(errUrl);

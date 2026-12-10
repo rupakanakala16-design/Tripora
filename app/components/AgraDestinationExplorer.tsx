@@ -43,15 +43,20 @@ const MUST_SEE_DESTINATIONS: MustSeeDestination[] = INITIAL_DESTINATIONS.filter(
 
 const TOTAL_TAJ_FRAMES = 120;
 
-export default function AgraDestinationExplorer() {
+export default function AgraDestinationExplorer({
+  mode = "customer",
+}: {
+  mode?: "customer" | "owner";
+} = {}) {
+  const isOwnerMode = mode === "owner";
   const [mustSeeDestinations, setMustSeeDestinations] =
     useState<MustSeeDestination[]>(MUST_SEE_DESTINATIONS);
   const [selectedDestination, setSelectedDestination] = useState<MustSeeDestination | null>(null);
   const [planningAgraTrip, setPlanningAgraTrip] = useState(false);
   const [agraTripStatus, setAgraTripStatus] = useState<string | null>(null);
 
-  const { isFavorite, toggleFavorite, createTrip } = useVisitorData();
-  const isLiked = isFavorite("taj-mahal");
+  const { isFavorite, toggleFavorite, createTrip } = useVisitorData({ enabled: !isOwnerMode });
+  const isLiked = !isOwnerMode && isFavorite("taj-mahal");
 
   // Hydrate Agra destinations from backend API
   useEffect(() => {
@@ -725,28 +730,30 @@ export default function AgraDestinationExplorer() {
 
                 {/* Right: Favorite Heart & Navigation Icons */}
                 <div className="flex items-center gap-2 flex-shrink-0 pr-1">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void toggleFavorite("taj-mahal");
-                    }}
-                    aria-label={isLiked ? "Remove Taj Mahal from favorites" : "Save Taj Mahal to favorites"}
-                    className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center border transition-all duration-300 ${
-                      isLiked
-                        ? "bg-[#FF78B4]/30 border-[#FF78B4] text-[#FF78B4] shadow-[0_0_12px_rgba(255,120,180,0.5)]"
-                        : "bg-white/[0.08] hover:bg-white/[0.18] border-white/20 text-white"
-                    }`}
-                    title={isLiked ? "Saved to favorites" : "Save destination"}
-                  >
-                    <svg
-                      className={`w-4 h-4 transition-transform duration-200 ${isLiked ? "scale-110 fill-[#FF78B4]" : "fill-none"}`}
-                      viewBox="0 0 24 24"
-                      stroke="currentColor"
+                  {!isOwnerMode && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void toggleFavorite("taj-mahal");
+                      }}
+                      aria-label={isLiked ? "Remove Taj Mahal from favorites" : "Save Taj Mahal to favorites"}
+                      className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center border transition-all duration-300 ${
+                        isLiked
+                          ? "bg-[#FF78B4]/30 border-[#FF78B4] text-[#FF78B4] shadow-[0_0_12px_rgba(255,120,180,0.5)]"
+                          : "bg-white/[0.08] hover:bg-white/[0.18] border-white/20 text-white"
+                      }`}
+                      title={isLiked ? "Saved to favorites" : "Save destination"}
                     >
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z" />
-                    </svg>
-                  </button>
+                      <svg
+                        className={`w-4 h-4 transition-transform duration-200 ${isLiked ? "scale-110 fill-[#FF78B4]" : "fill-none"}`}
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                      >
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z" />
+                      </svg>
+                    </button>
+                  )}
 
                   <a
                     href="https://maps.google.com/?q=Taj+Mahal+Agra"
@@ -825,28 +832,30 @@ export default function AgraDestinationExplorer() {
                   </div>
 
                   {/* Right: Interactive Bookmark Icon matching reference */}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void toggleFavorite(dest.id);
-                    }}
-                    aria-label={bookmarked ? `Remove ${dest.name} from favorites` : `Save ${dest.name} to favorites`}
-                    title={bookmarked ? "Saved to favorites" : "Save destination"}
-                    className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 transition-all mr-1 ${
-                      bookmarked
-                        ? "text-[#FF78B4] bg-[#FF78B4]/15"
-                        : "text-white/60 hover:text-white hover:bg-white/10"
-                    }`}
-                  >
-                    <svg
-                      className={`w-4 h-4 ${bookmarked ? "fill-[#FF78B4]" : "fill-none"}`}
-                      viewBox="0 0 24 24"
-                      stroke="currentColor"
+                  {!isOwnerMode && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void toggleFavorite(dest.id);
+                      }}
+                      aria-label={bookmarked ? `Remove ${dest.name} from favorites` : `Save ${dest.name} to favorites`}
+                      title={bookmarked ? "Saved to favorites" : "Save destination"}
+                      className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 transition-all mr-1 ${
+                        bookmarked
+                          ? "text-[#FF78B4] bg-[#FF78B4]/15"
+                          : "text-white/60 hover:text-white hover:bg-white/10"
+                      }`}
                     >
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
-                    </svg>
-                  </button>
+                      <svg
+                        className={`w-4 h-4 ${bookmarked ? "fill-[#FF78B4]" : "fill-none"}`}
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                      >
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
+                      </svg>
+                    </button>
+                  )}
                 </div>
                 );
               })}
@@ -951,26 +960,37 @@ export default function AgraDestinationExplorer() {
                   <span>Navigate on Google Maps →</span>
                 </a>
 
-                <button
-                  type="button"
-                  onClick={() => void toggleFavorite(selectedDestination.id)}
-                  className={`px-3.5 py-2.5 rounded-full text-xs font-mono uppercase tracking-wider border transition-colors ${
-                    isFavorite(selectedDestination.id)
-                      ? "bg-[#FF78B4]/20 border-[#FF78B4] text-[#FFD1E3]"
-                      : "bg-white/[0.06] border-white/15 text-[#E8CBD8] hover:text-white"
-                  }`}
-                >
-                  {isFavorite(selectedDestination.id) ? "Saved ♥" : "Save"}
-                </button>
+                {isOwnerMode ? (
+                  <Link
+                    href="/owner/destinations"
+                    className="px-3.5 py-2.5 rounded-full text-xs font-mono uppercase tracking-wider bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-[#FFFDFE]"
+                  >
+                    Manage Destinations →
+                  </Link>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void toggleFavorite(selectedDestination.id)}
+                      className={`px-3.5 py-2.5 rounded-full text-xs font-mono uppercase tracking-wider border transition-colors ${
+                        isFavorite(selectedDestination.id)
+                          ? "bg-[#FF78B4]/20 border-[#FF78B4] text-[#FFD1E3]"
+                          : "bg-white/[0.06] border-white/15 text-[#E8CBD8] hover:text-white"
+                      }`}
+                    >
+                      {isFavorite(selectedDestination.id) ? "Saved ♥" : "Save"}
+                    </button>
 
-                <button
-                  type="button"
-                  disabled={planningAgraTrip}
-                  onClick={() => void handlePlanAgraTrip(selectedDestination)}
-                  className="px-3.5 py-2.5 rounded-full text-xs font-mono uppercase tracking-wider bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-[#FFFDFE] disabled:opacity-60"
-                >
-                  {planningAgraTrip ? "Saving..." : "Save to My Trips"}
-                </button>
+                    <button
+                      type="button"
+                      disabled={planningAgraTrip}
+                      onClick={() => void handlePlanAgraTrip(selectedDestination)}
+                      className="px-3.5 py-2.5 rounded-full text-xs font-mono uppercase tracking-wider bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-[#FFFDFE] disabled:opacity-60"
+                    >
+                      {planningAgraTrip ? "Saving..." : "Save to My Trips"}
+                    </button>
+                  </>
+                )}
               </div>
 
               <button

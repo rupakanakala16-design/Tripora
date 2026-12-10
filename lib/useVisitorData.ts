@@ -13,12 +13,13 @@ import {
 
 const SYNC_EVENT = "tripora:visitor-data-updated";
 
-export function useVisitorData() {
+export function useVisitorData(options: { enabled?: boolean } = {}) {
+  const enabled = options.enabled !== false;
   const [visitorId, setVisitorId] = useState<string>("");
   const [favorites, setFavorites] = useState<FavoriteRecord[]>([]);
   const [trips, setTrips] = useState<TripRecord[]>([]);
-  const [loadingFavorites, setLoadingFavorites] = useState<boolean>(true);
-  const [loadingTrips, setLoadingTrips] = useState<boolean>(true);
+  const [loadingFavorites, setLoadingFavorites] = useState<boolean>(enabled);
+  const [loadingTrips, setLoadingTrips] = useState<boolean>(enabled);
   const [storageMode, setStorageMode] = useState<"supabase" | "local">("local");
 
   const favoritesRef = useRef<FavoriteRecord[]>([]);
@@ -93,6 +94,7 @@ export function useVisitorData() {
   );
 
   useEffect(() => {
+    if (!enabled) return;
     let active = true;
     const init = async () => {
       await Promise.resolve();
@@ -112,7 +114,7 @@ export function useVisitorData() {
       active = false;
       window.removeEventListener(SYNC_EVENT, onSync);
     };
-  }, [hydrateFromLocal, refreshData]);
+  }, [enabled, hydrateFromLocal, refreshData]);
 
   const isFavorite = useCallback(
     (destinationId: string) => favorites.some((f) => f.destination_id === destinationId),

@@ -1,12 +1,21 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+
+interface OwnerUserInfo {
+  id: string;
+  email: string;
+  fullName: string;
+  avatarUrl: string | null;
+  role: "owner" | "admin";
+}
 
 interface OwnerPortalShellProps {
   title: string;
   activeNav: "overview" | "bookings" | "destinations" | "packages" | "custom-trips";
-  children: (ctx: { onUnauthorized: () => void }) => React.ReactNode;
+  children: (ctx: { onUnauthorized: () => void; ownerUser: OwnerUserInfo | null }) => React.ReactNode;
 }
 
 export default function OwnerPortalShell({
@@ -14,12 +23,17 @@ export default function OwnerPortalShell({
   activeNav,
   children,
 }: OwnerPortalShellProps) {
+  const router = useRouter();
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
-  const [passcode, setPasscode] = useState("");
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [ownerUser, setOwnerUser] = useState<OwnerUserInfo | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const redirectToOwnerLogin = useCallback(() => {
+    setAuthenticated(false);
+    setOwnerUser(null);
+    router.replace("/owner/login");
+  }, [router]);
 
   useEffect(() => {
     let active = true;
@@ -27,11 +41,20 @@ export default function OwnerPortalShell({
       try {
         const res = await fetch("/api/owner/session", { cache: "no-store" });
         const json = await res.json();
-        if (active) {
-          setAuthenticated(Boolean(json.authenticated));
+        if (!active) return;
+        if (json.authenticated) {
+          setAuthenticated(true);
+          setOwnerUser((json.user as OwnerUserInfo) || null);
+        } else {
+          setAuthenticated(false);
+          setOwnerUser(null);
+          router.replace("/owner/login");
         }
       } catch {
-        if (active) setAuthenticated(false);
+        if (active) {
+          setAuthenticated(false);
+          setOwnerUser(null);
+        }
       } finally {
         if (active) setCheckingAuth(false);
       }
@@ -40,35 +63,16 @@ export default function OwnerPortalShell({
     return () => {
       active = false;
     };
-  }, []);
-
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSubmitting(true);
-    setAuthError(null);
-    try {
-      const res = await fetch("/api/owner/session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ passcode }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setAuthError(json.error || "Invalid passcode.");
-        return;
-      }
-      setPasscode("");
-      setAuthenticated(true);
-    } catch {
-      setAuthError("Unable to reach authentication server.");
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  }, [router]);
 
   const handleLogout = async () => {
-    await fetch("/api/owner/session", { method: "DELETE" });
-    setAuthenticated(false);
+    try {
+      await fetch("/api/owner/session", { method: "DELETE" });
+    } catch {
+      // Redirect even if network call fails
+    }
+    redirectToOwnerLogin();
+    router.refresh();
   };
 
   const navLinks = [
@@ -113,16 +117,19 @@ export default function OwnerPortalShell({
                     {item.label}
                   </Link>
                 ))}
-                <Link
-                  href="/packages"
-                  className="px-3.5 py-1.5 rounded-full text-[11px] font-mono uppercase tracking-wider bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-[#E8CBD8]"
-                >
-                  Customer Site ↗
-                </Link>
+                {ownerUser && (
+                  <span
+                    className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[10px] font-mono bg-white/[0.04] border border-white/15 text-[#FFD1E3]"
+                    title={ownerUser.email}
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                    <span className="max-w-[140px] truncate">{ownerUser.email}</span>
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => void handleLogout()}
-                  className="px-3.5 py-1.5 rounded-full text-[11px] font-mono uppercase tracking-wider bg-[#FF6FAE]/15 hover:bg-[#FF6FAE]/25 border border-[#FF6FAE]/40 text-[#FFD1E3]"
+                  className="px-3.5 py-1.5 rounded-full text-[11px] font-mono uppercase tracking-wider bg-[#FF6FAE]/15 hover:bg-[#FF6FAE]/25 border border-[#FF6FAE]/40 text-[#FFD1E3] cursor-pointer"
                 >
                   Sign Out
                 </button>
@@ -148,6 +155,11 @@ export default function OwnerPortalShell({
 
         {authenticated && mobileMenuOpen && (
           <div className="md:hidden mt-4 p-4 rounded-2xl bg-[#23121e]/95 backdrop-blur-2xl border border-[#FFD1E3]/25 flex flex-col gap-2">
+            {ownerUser && (
+              <div className="px-3 py-2 text-[11px] font-mono text-[#FFD1E3] border-b border-white/10">
+                Signed in as {ownerUser.email}
+              </div>
+            )}
             {navLinks.map((item) => (
               <Link
                 key={item.key}
@@ -165,7 +177,7 @@ export default function OwnerPortalShell({
             <button
               type="button"
               onClick={() => void handleLogout()}
-              className="mt-1 px-3 py-2 rounded-xl text-xs font-mono uppercase tracking-wider bg-[#FF6FAE]/20 text-[#FFD1E3] text-left"
+              className="mt-1 px-3 py-2 rounded-xl text-xs font-mono uppercase tracking-wider bg-[#FF6FAE]/20 text-[#FFD1E3] text-left cursor-pointer"
             >
               Sign Out
             </button>
@@ -179,57 +191,23 @@ export default function OwnerPortalShell({
             Verifying Owner Session...
           </div>
         ) : !authenticated ? (
-          <section className="max-w-md mx-auto bento-card-glass p-7 sm:p-9 space-y-5 mt-8">
-            <div>
-              <div className="editorial-badge mb-3">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#FF6FAE]" />
-                <span>PROTECTED OWNER MANAGEMENT</span>
-              </div>
-              <h1 className="font-display font-bold text-2xl text-[#FFFDFE]">
-                Sign In to Owner Portal
-              </h1>
-              <p className="text-xs text-[#E8CBD8]/80 mt-2 leading-relaxed">
-                Manage reservations, verify bookings, inspect custom trip requests, and record internal notes. Enter the server-configured owner passcode.
-              </p>
+          <section className="max-w-md mx-auto bento-card-glass p-7 sm:p-9 space-y-5 mt-8 text-center">
+            <div className="editorial-badge mx-auto">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#FF6FAE]" />
+              <span>PROTECTED OWNER MANAGEMENT</span>
             </div>
-
-            <form onSubmit={handleLogin} className="space-y-4">
-              <div>
-                <label className="block text-[11px] font-mono uppercase tracking-wider text-[#E8CBD8] mb-1.5">
-                  Owner Access Passcode
-                </label>
-                <input
-                  type="password"
-                  value={passcode}
-                  onChange={(e) => setPasscode(e.target.value)}
-                  placeholder="Enter owner passcode"
-                  autoComplete="current-password"
-                  className="w-full rounded-2xl bg-black/50 border border-white/20 px-4 py-3 text-sm text-[#FFFDFE] focus:outline-none focus:border-[#FF9FC7]"
-                />
-              </div>
-
-              {authError && (
-                <p className="text-xs font-mono text-[#FF9FC7]" role="alert">
-                  {authError}
-                </p>
-              )}
-
-              <button
-                type="submit"
-                disabled={submitting || !passcode.trim()}
-                className="btn-tripora-cta w-full justify-center !py-3 !text-xs disabled:opacity-50"
-                id="btn-owner-signin"
-              >
-                {submitting ? "Verifying..." : "Unlock Owner Dashboard →"}
-              </button>
-            </form>
-
-            <p className="text-[11px] font-mono text-[#E8CBD8]/65 leading-relaxed pt-2 border-t border-white/10">
-              Configured via <span className="text-[#FFD1E3]">OWNER_DASHBOARD_PASSCODE</span> server environment variable until Google OAuth owner role enforcement is enabled.
+            <h1 className="font-display font-bold text-2xl text-[#FFFDFE]">
+              Owner Authentication Required
+            </h1>
+            <p className="text-xs text-[#E8CBD8]/80 leading-relaxed">
+              Redirecting to the Owner Portal Google Sign-In page...
             </p>
+            <Link href="/owner/login" className="btn-tripora-cta w-full justify-center !py-3 !text-xs">
+              Go to Owner Sign In →
+            </Link>
           </section>
         ) : (
-          children({ onUnauthorized: () => setAuthenticated(false) })
+          children({ onUnauthorized: redirectToOwnerLogin, ownerUser })
         )}
       </div>
     </main>

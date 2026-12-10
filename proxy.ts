@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   CUSTOMER_AUTH_COOKIE,
+  OWNER_SESSION_COOKIE,
   sanitizeInternalRedirect,
+  sanitizeOwnerRedirect,
   verifyCustomerSessionCookie,
+  verifyOwnerSessionCookie,
 } from "@/lib/auth-edge";
 
 const PROTECTED_CUSTOMER_PREFIXES = [
@@ -22,11 +25,10 @@ function isProtectedCustomerPath(pathname: string): boolean {
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
-  // Never intercept Next internals, APIs, static media/images, OAuth callback, mobile simulator, or owner portal
+  // Never intercept Next internals, APIs, static media/images, OAuth callback, or mobile simulator
   if (
     pathname.startsWith("/_next") ||
     pathname.startsWith("/api") ||
-    pathname.startsWith("/owner") ||
     pathname.startsWith("/auth/callback") ||
     pathname.startsWith("/demo-simulator") ||
     pathname.startsWith("/images") ||
@@ -34,6 +36,33 @@ export async function proxy(request: NextRequest) {
     pathname === "/favicon.ico" ||
     /\.[a-zA-Z0-9]+$/.test(pathname)
   ) {
+    return NextResponse.next();
+  }
+
+  // Dedicated Owner Portal gate (strictly separate from Customer session)
+  if (pathname === "/owner" || pathname.startsWith("/owner/")) {
+    const rawOwner = request.cookies.get(OWNER_SESSION_COOKIE)?.value;
+    const ownerSession = await verifyOwnerSessionCookie(rawOwner);
+
+    if (pathname === "/owner/login") {
+      if (ownerSession) {
+        const target = sanitizeOwnerRedirect(
+          request.nextUrl.searchParams.get("redirect"),
+          "/owner"
+        );
+        return NextResponse.redirect(new URL(target, request.url));
+      }
+      return NextResponse.next();
+    }
+
+    if (!ownerSession) {
+      const ownerLoginUrl = new URL("/owner/login", request.url);
+      if (pathname !== "/owner") {
+        ownerLoginUrl.searchParams.set("redirect", `${pathname}${search || ""}`);
+      }
+      return NextResponse.redirect(ownerLoginUrl);
+    }
+
     return NextResponse.next();
   }
 

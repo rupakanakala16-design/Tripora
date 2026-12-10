@@ -2727,6 +2727,11 @@ function computeMetricsFromRows(
     realRevenueInr,
     demoTransactionsCount,
     demoVolumeInr,
+    totalCustomers: 0,
+    totalPackages: 0,
+    activePackages: 0,
+    totalDestinations: 0,
+    activeDestinations: 0,
   };
 }
 
@@ -2828,9 +2833,27 @@ export async function getOwnerDashboardOverview(): Promise<{
   recentBookings: OwnerBookingRecord[];
   recentCustomRequests: CustomTripRequest[];
   recentDemoTransactions: PaymentTransactionRecord[];
+  destinationsOverview: Array<{
+    id: string;
+    name: string;
+    region: string;
+    image_url: string;
+    season: string;
+    coordinates: string;
+    elevation: string;
+    highlight: string;
+    is_published: boolean;
+  }>;
   source: "supabase" | "local";
 }> {
-  const [{ bookings, source }, customRequests, allPayments] = await Promise.all([
+  const [
+    { bookings, source },
+    customRequests,
+    allPayments,
+    totalCustomers,
+    packagesResult,
+    destinationsResult,
+  ] = await Promise.all([
     listOwnerBookings({ sort: "newest" }),
     listAllCustomRequestsForOwner(),
     (async (): Promise<PaymentTransactionRecord[]> => {
@@ -2850,18 +2873,66 @@ export async function getOwnerDashboardOverview(): Promise<{
         );
       });
     })(),
+    (async (): Promise<number> => {
+      if (isSupabaseWriteConfigured()) {
+        const cRes = await supabaseRest<Array<{ id: string }>>(
+          "profiles?role=eq.customer&select=id",
+          { requireWriteKey: true }
+        );
+        if (cRes.ok && Array.isArray(cRes.data)) {
+          return cRes.data.length;
+        }
+      }
+      return 0;
+    })(),
+    listTravelPackages("", { includeUnpublished: true }),
+    listDestinations("", { includeHidden: true }),
   ]);
 
-  const metrics = computeMetricsFromRows(bookings, customRequests.requests, allPayments);
+  const baseMetrics = computeMetricsFromRows(
+    bookings,
+    customRequests.requests,
+    allPayments
+  );
+
+  const activePackages = packagesResult.packages.filter(
+    (p) => p.is_active && p.publish_status === "published"
+  ).length;
+  const activeDestinations = destinationsResult.destinations.filter(
+    (d) => d.is_published !== false && d.is_visible !== false
+  ).length;
+
+  const metrics: OwnerDashboardMetrics = {
+    ...baseMetrics,
+    totalCustomers,
+    totalPackages: packagesResult.packages.length,
+    activePackages,
+    totalDestinations: destinationsResult.destinations.length,
+    activeDestinations,
+  };
+
   const recentDemoTransactions = allPayments
     .filter((p) => Boolean(p.is_demo || p.provider === "demo_mode"))
     .slice(0, 15);
+
+  const destinationsOverview = destinationsResult.destinations.slice(0, 12).map((d) => ({
+    id: d.id,
+    name: d.name,
+    region: d.region,
+    image_url: d.image_url,
+    season: d.season,
+    coordinates: d.coordinates,
+    elevation: d.elevation,
+    highlight: d.highlight,
+    is_published: d.is_published !== false && d.is_visible !== false,
+  }));
 
   return {
     metrics,
     recentBookings: bookings.slice(0, 6),
     recentCustomRequests: customRequests.requests.slice(0, 5),
     recentDemoTransactions,
+    destinationsOverview,
     source: source === "supabase" ? "supabase" : customRequests.source,
   };
 }
