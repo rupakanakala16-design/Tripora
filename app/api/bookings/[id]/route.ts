@@ -5,6 +5,12 @@ import {
 } from "@/lib/booking-store";
 import { resolveAuthenticatedVisitor } from "@/lib/customer-auth";
 
+export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, max-age=0",
+};
+
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
@@ -38,7 +44,7 @@ export async function GET(
 
     return NextResponse.json(
       { booking: result.booking, storage: result.storage },
-      { status: 200 }
+      { status: 200, headers: NO_STORE_HEADERS }
     );
   } catch (error) {
     console.error("GET /api/bookings/[id] error:", error);
@@ -102,7 +108,10 @@ export async function PATCH(
       return NextResponse.json({ error: result.error }, { status: result.status });
     }
 
-    return NextResponse.json({ booking: result.booking }, { status: 200 });
+    return NextResponse.json(
+      { booking: result.booking },
+      { status: 200, headers: NO_STORE_HEADERS }
+    );
   } catch (error) {
     console.error("PATCH /api/bookings/[id] error:", error);
     return NextResponse.json({ error: "Unable to update booking." }, { status: 500 });

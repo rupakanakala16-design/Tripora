@@ -173,6 +173,7 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
     methodId: DemoPaymentMethodId;
   } | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
+  const [qrError, setQrError] = useState<string | null>(null);
   const [qrRemainingSec, setQrRemainingSec] = useState(0);
   const [checkingQrStatus, setCheckingQrStatus] = useState(false);
 
@@ -327,11 +328,16 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
       const requestPlan = isPartially
         ? "remaining_balance"
         : planOverride || getAttemptPlan();
+      // Invalidate any previous QR session immediately so stale codes never persist during refresh or failure
+      setDemoQrSession(null);
+      setQrRemainingSec(0);
+      setQrError(null);
       setQrLoading(true);
       setCheckoutNotice(null);
       try {
         const res = await fetch("/api/payments/demo/create-session", {
           method: "POST",
+          cache: "no-store",
           headers: {
             "Content-Type": "application/json",
             ...(token ? { "x-booking-token": token } : {}),
@@ -359,9 +365,11 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
         });
         const json = await res.json().catch(() => null);
         if (!res.ok || !json?.txnid) {
+          const errText = json?.error || "Could not start demo simulator session.";
+          setQrError(errText);
           setCheckoutNotice({
             type: "error",
-            text: json?.error || "Could not start demo simulator session.",
+            text: errText,
           });
           return null;
         }
@@ -382,9 +390,11 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
         setQrRemainingSec(Math.max(0, Math.floor((nextSession.expMs - Date.now()) / 1000)));
         return nextSession;
       } catch {
+        const errText = "Network error starting Tripora Demo Gateway session.";
+        setQrError(errText);
         setCheckoutNotice({
           type: "error",
-          text: "Network error starting Tripora Demo Gateway session.",
+          text: errText,
         });
         return null;
       } finally {
@@ -920,19 +930,10 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
                           type="button"
                           data-testid={`method-${opt.id}`}
                           onClick={() => {
-                            const switchingToQr = opt.id === "upi_qr" && selectedMethod !== "upi_qr";
                             setSelectedMethod(opt.id);
                             setCheckoutNotice(null);
-                            if (opt.id === "upi_qr" && gatewayMode !== "unavailable") {
-                              const currentPlan = getAttemptPlan();
-                              const stale =
-                                !demoQrSession ||
-                                demoQrSession.methodId !== "upi_qr" ||
-                                demoQrSession.paymentPlan !== currentPlan ||
-                                qrRemainingSec <= 0;
-                              if (switchingToQr || stale) {
-                                void createDemoSession("upi_qr");
-                              }
+                            if (opt.id === "upi_qr" && gatewayMode !== "unavailable" && !qrLoading) {
+                              void createDemoSession("upi_qr");
                             }
                           }}
                           className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex items-start gap-3 ${
@@ -1017,14 +1018,37 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
                       data-testid="panel-upi-qr"
                       className="p-5 rounded-2xl bg-black/50 border border-[#16B8B0]/45 space-y-4 animate-in fade-in duration-200"
                     >
-                      {qrLoading && !demoQrSession ? (
-                        <div className="py-6 text-center text-xs font-mono text-[#7EEAE4]">
-                          Generating unique Tripora Simulator QR code...
+                      {qrLoading ? (
+                        <div
+                          data-testid="qr-loading-indicator"
+                          className="py-8 flex flex-col items-center justify-center gap-3 text-center"
+                        >
+                          <div className="w-8 h-8 rounded-full border-2 border-[#FF9FC7]/35 border-t-[#16B8B0] animate-spin" />
+                          <span className="text-xs font-mono text-[#7EEAE4]">
+                            Generating unique Tripora Simulator QR code...
+                          </span>
+                        </div>
+                      ) : qrError ? (
+                        <div
+                          role="alert"
+                          data-testid="qr-panel-error"
+                          className="p-4 rounded-xl bg-rose-500/20 border border-rose-400/50 text-center space-y-3"
+                        >
+                          <p className="text-xs font-mono text-rose-100">{qrError}</p>
+                          <button
+                            type="button"
+                            data-testid="retry-demo-qr-btn"
+                            onClick={() => void createDemoSession("upi_qr")}
+                            className="btn-tripora-cta !py-2 !px-4 !text-[11px] cursor-pointer"
+                          >
+                            Retry Generate QR Session →
+                          </button>
                         </div>
                       ) : demoQrSession ? (
                         <div className="flex flex-col sm:flex-row items-center gap-5">
                           <div className="p-3 rounded-2xl bg-white flex-shrink-0 shadow-xl">
                             <Image
+                              key={demoQrSession.txnid}
                               src={demoQrSession.qrDataUrl}
                               alt="Tripora Demo Payment Simulator QR Code"
                               width={156}
@@ -1461,10 +1485,37 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
                 </div>
 
                 <div className="p-5 rounded-2xl bg-black/45 border border-white/10 space-y-4">
-                  {demoQrSession && (
+                  {qrLoading ? (
+                    <div
+                      data-testid="confirm-qr-loading-indicator"
+                      className="py-6 pb-4 border-b border-white/10 flex flex-col items-center justify-center gap-3 text-center"
+                    >
+                      <div className="w-8 h-8 rounded-full border-2 border-[#FF9FC7]/35 border-t-[#16B8B0] animate-spin" />
+                      <span className="text-xs font-mono text-[#7EEAE4]">
+                        Generating fresh Tripora Simulator QR session...
+                      </span>
+                    </div>
+                  ) : qrError ? (
+                    <div
+                      role="alert"
+                      data-testid="confirm-qr-panel-error"
+                      className="p-4 rounded-xl bg-rose-500/20 border border-rose-400/50 text-center space-y-3"
+                    >
+                      <p className="text-xs font-mono text-rose-100">{qrError}</p>
+                      <button
+                        type="button"
+                        data-testid="confirm-retry-demo-qr-btn"
+                        onClick={() => void createDemoSession(selectedMethod)}
+                        className="btn-tripora-cta !py-2 !px-4 !text-[11px] cursor-pointer"
+                      >
+                        Retry New QR Session →
+                      </button>
+                    </div>
+                  ) : demoQrSession && (
                     <div className="flex flex-col sm:flex-row items-center gap-5 pb-4 border-b border-white/10">
                       <div className="p-2.5 rounded-2xl bg-white flex-shrink-0 shadow-lg">
                         <Image
+                          key={demoQrSession.txnid}
                           src={demoQrSession.qrDataUrl}
                           alt="Tripora Demo Payment Simulator QR Code"
                           width={140}
@@ -1496,6 +1547,15 @@ function CheckoutContent({ bookingId }: { bookingId: string }) {
                             className="px-4 py-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-[11px] font-mono uppercase text-[#E8CBD8] cursor-pointer"
                           >
                             {checkingQrStatus ? "Checking..." : "Check Status Again"}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="confirm-refresh-demo-qr-btn"
+                            onClick={() => void createDemoSession(selectedMethod)}
+                            disabled={qrLoading}
+                            className="px-4 py-2.5 rounded-full bg-[#16B8B0]/15 hover:bg-[#16B8B0]/30 border border-[#16B8B0]/45 text-[11px] font-mono uppercase text-[#7EEAE4] cursor-pointer"
+                          >
+                            {qrLoading ? "Generating..." : "New QR Session"}
                           </button>
                         </div>
                       </div>

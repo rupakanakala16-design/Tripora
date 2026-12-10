@@ -4583,7 +4583,7 @@ export async function createDemoGatewaySession(input: {
       const nextBookingStatus: PaymentStatus =
         planBreakdown.amountPaid > 0 ? "partially_paid" : "pending";
 
-      await Promise.all([
+      const [payRes, bookingPatchRes, eventRes] = await Promise.all([
         supabaseRest("booking_payments", {
           method: "POST",
           requireWriteKey: true,
@@ -4620,6 +4620,49 @@ export async function createDemoGatewaySession(input: {
           }),
         }),
       ]);
+
+      if (!payRes.ok) {
+        console.error(
+          "createDemoGatewaySession booking_payments insert failed:",
+          payRes.status,
+          payRes.error
+        );
+        return {
+          ok: false,
+          status: payRes.status >= 400 && payRes.status < 600 ? payRes.status : 502,
+          code: "PAYMENT_SESSION_PERSIST_FAILED",
+          error:
+            payRes.error ||
+            "Unable to persist demo payment session in database. Please retry.",
+        };
+      }
+
+      if (!bookingPatchRes.ok) {
+        console.error(
+          "createDemoGatewaySession bookings patch failed:",
+          bookingPatchRes.status,
+          bookingPatchRes.error
+        );
+        return {
+          ok: false,
+          status:
+            bookingPatchRes.status >= 400 && bookingPatchRes.status < 600
+              ? bookingPatchRes.status
+              : 502,
+          code: "BOOKING_PAYMENT_STATE_UPDATE_FAILED",
+          error:
+            bookingPatchRes.error ||
+            "Unable to update booking payment state in database. Please retry.",
+        };
+      }
+
+      if (!eventRes.ok) {
+        console.warn(
+          "createDemoGatewaySession booking_events insert warning:",
+          eventRes.status,
+          eventRes.error
+        );
+      }
 
       return {
         ok: true,
