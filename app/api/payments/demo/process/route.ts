@@ -91,7 +91,9 @@ export async function POST(request: NextRequest) {
         ? "failed"
         : rawOutcome === "pending"
           ? "pending"
-          : "success";
+          : rawOutcome === "user_dropped"
+            ? "user_dropped"
+            : "success";
 
     const failureReason =
       typeof body.failureReason === "string" ? body.failureReason.trim() : undefined;

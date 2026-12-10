@@ -110,8 +110,8 @@ export default function AgraDestinationExplorer({
       } else {
         setAgraTripStatus(
           res.saveStatus?.storage === "supabase"
-            ? "Itinerary saved to My Trips (Cloud)."
-            : "Itinerary saved to My Trips (Local)."
+            ? "Trip plan saved to Cart (Cloud)."
+            : "Trip plan saved to Cart (Local)."
         );
       }
     },
@@ -941,8 +941,8 @@ export default function AgraDestinationExplorer({
             {agraTripStatus && (
               <div className="mb-3 px-3.5 py-2 rounded-xl bg-[#FF9FC7]/10 border border-[#FF9FC7]/30 text-xs font-mono text-[#FFD1E3] flex items-center justify-between gap-2">
                 <span>{agraTripStatus}</span>
-                <Link href="/trips" className="underline text-[#FF9FC7] hover:text-white whitespace-nowrap">
-                  View My Trips →
+                <Link href="/trips" className="underline text-[#FF9FC7] hover:text-white whitespace-nowrap inline-flex items-center gap-1">
+                  View Cart →
                 </Link>
               </div>
             )}
@@ -987,7 +987,7 @@ export default function AgraDestinationExplorer({
                       onClick={() => void handlePlanAgraTrip(selectedDestination)}
                       className="px-3.5 py-2.5 rounded-full text-xs font-mono uppercase tracking-wider bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-[#FFFDFE] disabled:opacity-60"
                     >
-                      {planningAgraTrip ? "Saving..." : "Save to My Trips"}
+                      {planningAgraTrip ? "Adding..." : "Add to Cart"}
                     </button>
                   </>
                 )}

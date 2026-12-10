@@ -523,7 +523,7 @@ export default function CustomerQuotationDetailPage() {
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-white/10 text-xs">
                     <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10">
                       <span className="text-[10px] font-mono uppercase text-[#FF9FC7] block mb-2">
-                        Inclusions
+                        What&apos;s Included
                       </span>
                       <ul className="space-y-1 text-[#E8CBD8]/90 list-disc list-inside">
                         {quote.inclusions.map((inc, idx) => (
@@ -533,7 +533,7 @@ export default function CustomerQuotationDetailPage() {
                     </div>
                     <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10">
                       <span className="text-[10px] font-mono uppercase text-[#E8CBD8]/70 block mb-2">
-                        Exclusions
+                        What&apos;s Not Included
                       </span>
                       <ul className="space-y-1 text-[#E8CBD8]/75 list-disc list-inside">
                         {quote.exclusions.map((exc, idx) => (
@@ -560,7 +560,7 @@ export default function CustomerQuotationDetailPage() {
                   quote.status === "rejected" ||
                   quote.status === "expired") && (
                   <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-400/35 text-xs font-mono text-rose-200">
-                    This quotation is {formatCustomQuotationStatusLabel(quote.status)} and cannot proceed to booking.
+                    This quote is {formatCustomQuotationStatusLabel(quote.status)} and cannot continue to booking.
                   </div>
                 )}
 
@@ -634,8 +634,8 @@ export default function CustomerQuotationDetailPage() {
               <section className="bento-card-glass p-6 space-y-4">
                 <h2 className="font-display font-bold text-xl text-[#FFFDFE]">
                   {quote?.proposed_itinerary?.length
-                    ? "Owner Proposed Day-Wise Itinerary"
-                    : "Requested Day-Wise Outline"}
+                    ? "Proposed Day-by-Day Trip Plan"
+                    : "Your Requested Trip Plan"}
                 </h2>
                 <div className="space-y-3">
                   {(quote?.proposed_itinerary?.length
@@ -658,7 +658,7 @@ export default function CustomerQuotationDetailPage() {
             {(canBook || savedBooking) && (showCheckout || savedBooking) && quote && quotationPricing && (
               <section ref={checkoutRef} className="pt-4 border-t border-white/15 space-y-6">
                 <h2 className="font-display font-extrabold text-2xl sm:text-3xl text-[#FFFDFE]">
-                  Confirm Reservation: {quote.title}
+                  Confirm Booking: {quote.title}
                 </h2>
                 {savedBooking && (
                   <div ref={paymentSectionRef}>
@@ -778,8 +778,8 @@ export default function CustomerQuotationDetailPage() {
                       onPaymentPlanChange={savedBooking ? undefined : setSelectedPaymentPlan}
                       ctaLabel={
                         savedBooking
-                          ? `Proceed to Payment (${formatINR(savedBooking.amount_payable_now ?? savedBooking.total_amount)}) →`
-                          : "Save Booking & Proceed to Payment →"
+                          ? `Continue to Payment (${formatINR(savedBooking.amount_payable_now ?? savedBooking.total_amount)}) →`
+                          : "Confirm Booking & Pay →"
                       }
                       submitting={submittingBooking}
                       errorMessage={bookingError}

@@ -4,6 +4,7 @@ import React, { Suspense, use, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { fetchAuthorizedBookingClient } from "@/lib/booking-checkout-client";
+import { downloadBookingReceipt } from "@/lib/booking-receipt";
 import {
   formatBookingStatusLabel,
   formatINR,
@@ -239,6 +240,14 @@ function PaymentSuccessContent({ bookingId }: { bookingId: string }) {
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              data-testid="download-receipt-btn"
+              onClick={() => downloadBookingReceipt(booking, resolvedMethodLabel)}
+              className="px-5 py-3 rounded-full bg-[#16B8B0]/18 hover:bg-[#16B8B0]/30 border border-[#16B8B0]/50 text-xs font-mono uppercase text-[#7EEAE4] cursor-pointer"
+            >
+              Download Receipt
+            </button>
             {(booking.remaining_balance ?? 0) > 0 ? (
               <Link
                 href={checkoutHref}

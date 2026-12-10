@@ -40,7 +40,7 @@ export default function MyTripsPage() {
     }
 
     setTravelMood("");
-    setStatusMsg(res.saveStatus?.message || "Trip itinerary created and saved.");
+    setStatusMsg(res.saveStatus?.message || "Trip plan added to your Cart.");
   };
 
   return (
@@ -49,7 +49,7 @@ export default function MyTripsPage() {
       <div className="fixed top-0 right-1/4 w-[600px] h-[550px] bg-[radial-gradient(circle,rgba(255,159,199,0.08)_0%,transparent_70%)] rounded-full pointer-events-none" />
       <div className="fixed bottom-0 left-10 w-[550px] h-[550px] bg-[radial-gradient(circle,rgba(217,199,242,0.06)_0%,transparent_70%)] rounded-full pointer-events-none" />
 
-      <BookingHeader subtitle="MY TRIPS & FAVORITES" activeNav="trips" />
+      <BookingHeader subtitle="CART & SAVED PLACES" activeNav="trips" />
 
       <div className="relative z-10 max-w-7xl mx-auto px-6 sm:px-10 lg:px-12 py-12 space-y-14">
         {/* Quick Trip Builder */}
@@ -58,14 +58,17 @@ export default function MyTripsPage() {
             <div>
               <div className="editorial-badge mb-3">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#FF6FAE]" />
-                <span>ITINERARY SYNTHESIS</span>
+                <span>CART &amp; TRIP PLANNER</span>
               </div>
-              <h1 className="font-display font-extrabold text-3xl sm:text-4xl text-[#FFFDFE] tracking-tight">
-                Plan &amp; Manage Your Expeditions
+              <h1 className="font-display font-extrabold text-3xl sm:text-4xl text-[#FFFDFE] tracking-tight flex items-center gap-3">
+                <svg className="w-8 h-8 text-[#FF9FC7] flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-1.5 6h13M9 21a1 1 0 100-2 1 1 0 000 2zm9 0a1 1 0 100-2 1 1 0 000 2z" />
+                </svg>
+                <span>Your Cart</span>
               </h1>
             </div>
             <p className="text-xs sm:text-sm text-[#E8CBD8]/80 max-w-md font-light">
-              Generate curated 3-day itineraries from destination telemetry and manage your saved journeys and favorite sanctuaries.
+              Create simple 3-day trip plans and keep all your favorite places and saved trips ready in one Cart.
             </p>
           </div>
 
@@ -106,7 +109,7 @@ export default function MyTripsPage() {
                 disabled={creating}
                 className="btn-tripora-cta w-full !py-3 !text-xs disabled:opacity-60"
               >
-                {creating ? "Generating..." : "Create Itinerary →"}
+                {creating ? "Adding..." : "Add Trip Plan to Cart →"}
               </button>
             </div>
           </form>
@@ -127,21 +130,21 @@ export default function MyTripsPage() {
         <section className="space-y-5">
           <div className="flex items-center justify-between">
             <h2 className="font-display font-bold text-2xl text-[#FFFDFE]">
-              Saved Trips ({trips.length})
+              Saved in Cart ({trips.length})
             </h2>
           </div>
 
           {loadingTrips && trips.length === 0 ? (
             <div className="bento-card-glass p-8 text-center text-xs font-mono text-[#E8CBD8]">
-              Loading your saved trips...
+              Loading your Cart...
             </div>
           ) : trips.length === 0 ? (
             <div className="bento-card-glass p-10 text-center space-y-3">
               <p className="text-base font-medium text-[#FFFDFE]">
-                You haven&apos;t saved any trips yet.
+                Your Cart is empty right now.
               </p>
               <p className="text-xs text-[#E8CBD8]/75 max-w-md mx-auto">
-                Choose a destination above or open the Discovery Modal on the homepage to generate and save your first cinematic itinerary.
+                Pick a place above or open Start Exploring on the homepage to create and add your first trip plan.
               </p>
             </div>
           ) : (
@@ -211,7 +214,7 @@ export default function MyTripsPage() {
                         href={`/custom-trips?destinationId=${encodeURIComponent(trip.destination_id)}&tripId=${encodeURIComponent(trip.id)}&mood=${encodeURIComponent(trip.travel_mood)}`}
                         className="text-[#FF9FC7] hover:text-[#FFD1E3] uppercase tracking-wider"
                       >
-                        Request Owner Quote →
+                        Request Custom Quote →
                       </Link>
                       <span>
                         {new Date(trip.created_at).toLocaleDateString(undefined, {
@@ -231,18 +234,18 @@ export default function MyTripsPage() {
         {/* Saved Favorites */}
         <section className="space-y-5">
           <h2 className="font-display font-bold text-2xl text-[#FFFDFE]">
-            Saved Destinations ({favorites.length})
+            Saved Places ({favorites.length})
           </h2>
 
           {loadingFavorites && favorites.length === 0 ? (
             <div className="bento-card-glass p-8 text-center text-xs font-mono text-[#E8CBD8]">
-              Loading saved destinations...
+              Loading saved places...
             </div>
           ) : favorites.length === 0 ? (
             <div className="bento-card-glass p-8 text-center space-y-2">
-              <p className="text-sm text-[#FFFDFE]">No favorite destinations saved yet.</p>
+              <p className="text-sm text-[#FFFDFE]">No saved places yet.</p>
               <p className="text-xs text-[#E8CBD8]/75">
-                Explore destinations on the homepage and tap the heart or bookmark icons to save your favorites.
+                Browse places on the homepage and tap Save to keep them here.
               </p>
             </div>
           ) : (
@@ -276,7 +279,7 @@ export default function MyTripsPage() {
                           {dest?.region || "Saved Destination"}
                         </p>
                         <p className="text-[11px] text-[#E8CBD8]/70 truncate">
-                          {dest?.coordinates} • {dest?.season}
+                          {dest?.location || dest?.region || "India"} • {dest?.season}
                         </p>
                       </div>
                     </div>

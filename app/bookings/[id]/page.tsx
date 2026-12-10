@@ -165,7 +165,7 @@ function BookingDetailContent({ bookingId }: { bookingId: string }) {
 
       {loading && (
         <div className="bento-card-glass p-12 text-center text-xs font-mono text-[#E8CBD8]">
-          Retrieving protected reservation record...
+          Loading your booking details...
         </div>
       )}
 
@@ -241,8 +241,8 @@ function BookingDetailContent({ bookingId }: { bookingId: string }) {
                   <span className="w-1.5 h-1.5 rounded-full bg-[#FF6FAE]" />
                   <span>
                     {isConfirmedView
-                      ? "TRIPORA RESERVATION RECORDED"
-                      : "TRIPORA BOOKING DOSSIER"}
+                      ? "BOOKING SAVED"
+                      : "TRIPORA BOOKING DETAILS"}
                   </span>
                 </div>
                 <h1 className="font-display font-extrabold text-2xl sm:text-4xl text-[#FFFDFE] tracking-tight">
@@ -458,7 +458,7 @@ function BookingDetailContent({ bookingId }: { bookingId: string }) {
                       onClick={() => void handleCancelBooking()}
                       className="w-full py-2.5 rounded-full bg-[#FF6FAE]/15 hover:bg-[#FF6FAE]/25 border border-[#FF6FAE]/40 text-xs font-mono uppercase tracking-wider text-[#FFD1E3]"
                     >
-                      {cancelling ? "Cancelling..." : "Cancel Reservation"}
+                      {cancelling ? "Cancelling..." : "Cancel Booking"}
                     </button>
                   )}
                 </div>

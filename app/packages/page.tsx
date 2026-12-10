@@ -62,15 +62,15 @@ export default function PackagesCatalogPage() {
           <div>
             <div className="editorial-badge mb-3">
               <span className="w-1.5 h-1.5 rounded-full bg-[#FF6FAE]" />
-              <span>FIXED DEPARTURE COLLECTIONS</span>
+              <span>TRAVEL PACKAGES</span>
             </div>
             <h1 className="font-display font-extrabold text-3xl sm:text-5xl text-[#FFFDFE] tracking-tight">
-              Book Signature Tripora Packages
+              Choose Your Trip Package
             </h1>
             <p className="text-sm sm:text-base text-[#E8CBD8]/80 max-w-2xl mt-3 font-light leading-relaxed">
-              Handcrafted multi-day journeys with guaranteed departure dates, curated stays, and transparent INR pricing calculated on the server. Looking for a bespoke route?{" "}
+              Multi-day trips with open travel dates, comfortable hotel stays, and clear pricing. Want a custom trip?{" "}
               <Link href="/custom-trips" className="text-[#FF9FC7] hover:text-[#FFD1E3] underline">
-                View Custom Quotations →
+                See Custom Trip Quotes →
               </Link>
             </p>
           </div>
@@ -79,7 +79,7 @@ export default function PackagesCatalogPage() {
             href="/custom-trips"
             className="px-5 py-3 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-[#FFD1E3]/25 text-xs font-mono uppercase tracking-wider text-[#FFD1E3] transition-colors self-start lg:self-auto"
           >
-            Custom Quotations &amp; Quotes →
+            Custom Trip Quotes →
           </Link>
         </section>
 
@@ -153,6 +153,11 @@ export default function PackagesCatalogPage() {
                       <div className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-[10px] font-mono uppercase tracking-wider text-[#FFD1E3]">
                         {pkg.duration_days}D / {pkg.duration_nights}N
                       </div>
+                      {pkg.group_discount_percent > 0 && pkg.group_discount_threshold > 0 && (
+                        <div className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-emerald-500/80 backdrop-blur-md text-[10px] font-mono uppercase tracking-wider text-white">
+                          {pkg.group_discount_percent}% off ({pkg.group_discount_threshold}+ guests)
+                        </div>
+                      )}
                       <div className="absolute bottom-3 left-4 right-4 flex items-end justify-between">
                         <span className="text-[11px] font-mono uppercase tracking-widest text-[#FF9FC7]">
                           {pkg.destination_name}
@@ -168,13 +173,26 @@ export default function PackagesCatalogPage() {
                         {pkg.summary}
                       </p>
 
+                      {Array.isArray(pkg.itinerary) && pkg.itinerary.length > 0 && (
+                        <p className="text-[11px] font-mono text-[#7EEAE4]/90 line-clamp-1">
+                          Trip Plan ({pkg.itinerary.length} days):{" "}
+                          {pkg.itinerary.map((d) => `Day ${d.day}: ${d.title}`).join(" • ")}
+                        </p>
+                      )}
+
                       <div className="pt-2 space-y-1.5 text-[11px] text-[#E8CBD8]/90">
                         {pkg.inclusions.slice(0, 2).map((inc, i) => (
                           <div key={i} className="flex items-start gap-2">
-                            <span className="text-[#FF9FC7] mt-0.5">✦</span>
+                            <span className="text-emerald-300 mt-0.5">✓</span>
                             <span className="line-clamp-1">{inc}</span>
                           </div>
                         ))}
+                        {pkg.exclusions.length > 0 && (
+                          <div className="flex items-start gap-2 text-[#E8CBD8]/65">
+                            <span className="text-rose-300 mt-0.5">✕</span>
+                            <span className="line-clamp-1">Not included: {pkg.exclusions[0]}</span>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>

@@ -440,6 +440,72 @@ body {
   animation: triporaCardFadeIn 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes triporaSlideFromRight {
+  from {
+    opacity: 0;
+    transform: translateX(52px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes triporaSlideFromLeft {
+  from {
+    opacity: 0;
+    transform: translateX(-52px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes triporaEmblemOrbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes triporaSuccessPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.75);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-step-next {
+  animation: triporaSlideFromRight 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-step-back {
+  animation: triporaSlideFromLeft 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-tripora-orbit {
+  animation: triporaEmblemOrbit 5.5s linear infinite;
+}
+
+.animate-tripora-orbit-reverse {
+  animation: triporaEmblemOrbit 9s linear infinite reverse;
+}
+
+.animate-tripora-success {
+  animation: triporaSuccessPop 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 a:focus-visible,
 button:focus-visible,
 input:focus-visible,
@@ -454,12 +520,17 @@ textarea:focus-visible {
   .animate-marquee-left,
   .animate-marquee-right,
   .animate-login-bg-zoom,
+  .animate-tripora-orbit,
+  .animate-tripora-orbit-reverse,
   .animate-pulse {
     animation: none !important;
   }
 
   .animate-editorial-reveal,
-  .animate-login-card-enter {
+  .animate-login-card-enter,
+  .animate-step-next,
+  .animate-step-back,
+  .animate-tripora-success {
     animation: none !important;
     opacity: 1 !important;
     transform: none !important;

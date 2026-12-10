@@ -831,13 +831,11 @@ export default function TriporaHomeExperience({
               <span className="font-display font-black text-xl sm:text-2xl tracking-[0.14em] uppercase text-[#FFFDFE] transition-opacity duration-300 group-hover:opacity-85">
                 TRIPORA
               </span>
-              <span
-                className={`${
-                  isOwnerMode ? "hidden lg:inline-block" : "hidden sm:inline-block"
-                } text-[10px] font-mono text-[#FF9FC7] tracking-widest uppercase pl-2 border-l border-white/20 whitespace-nowrap`}
-              >
-                {isOwnerMode ? "OWNER PORTAL" : activeDestination.coordinates}
-              </span>
+              {isOwnerMode && (
+                <span className="hidden lg:inline-block text-[10px] font-mono text-[#FF9FC7] tracking-widest uppercase pl-2 border-l border-white/20 whitespace-nowrap">
+                  OWNER PORTAL
+                </span>
+              )}
             </Link>
 
             {/* Understated Editorial Navigation Links */}
@@ -926,6 +924,22 @@ export default function TriporaHomeExperience({
                   className="text-xs uppercase font-medium tracking-[0.2em] text-[#FFD1E3] hover:text-[#FF9FC7] transition-colors duration-200 relative group py-1"
                 >
                   Bookings
+                  <span className="absolute bottom-0 left-0 w-0 h-[1px] bg-[#FF9FC7] transition-all duration-300 group-hover:w-full" />
+                </Link>
+                <Link
+                  href="/trips"
+                  data-testid="home-cart-link"
+                  className="text-xs uppercase font-medium tracking-[0.2em] text-[#FFF5FA] hover:text-[#FF9FC7] transition-colors duration-200 relative group py-1 inline-flex items-center gap-1.5"
+                >
+                  <svg className="w-4 h-4 text-[#FF9FC7]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.9} aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-1.5 6h13M9 21a1 1 0 100-2 1 1 0 000 2zm9 0a1 1 0 100-2 1 1 0 000 2z" />
+                  </svg>
+                  <span>Cart</span>
+                  {trips.length > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[#FF6FAE]/25 border border-[#FF9FC7]/50 text-[10px] font-mono text-[#FFD1E3]">
+                      {trips.length}
+                    </span>
+                  )}
                   <span className="absolute bottom-0 left-0 w-0 h-[1px] bg-[#FF9FC7] transition-all duration-300 group-hover:w-full" />
                 </Link>
                 <CustomerAccountMenu compact />
@@ -1050,9 +1064,12 @@ export default function TriporaHomeExperience({
                     <Link
                       href="/trips"
                       onClick={() => setMobileMenuOpen(false)}
-                      className="text-xs font-mono uppercase tracking-wider text-[#E8CBD8] hover:text-white"
+                      className="text-xs font-mono uppercase tracking-wider text-[#E8CBD8] hover:text-white inline-flex items-center gap-1.5"
                     >
-                      Trips ({trips.length})
+                      <svg className="w-3.5 h-3.5 text-[#FF9FC7]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.9} aria-hidden="true">
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-1.5 6h13M9 21a1 1 0 100-2 1 1 0 000 2zm9 0a1 1 0 100-2 1 1 0 000 2z" />
+                      </svg>
+                      <span>Cart ({trips.length})</span>
                     </Link>
                   </div>
                   <div className="pt-2 border-t border-white/10">
@@ -1083,7 +1100,7 @@ export default function TriporaHomeExperience({
                       : ownerOverview
                         ? `OWNER PORTAL • ${ownerOverview.source === "supabase" ? "SUPABASE LIVE" : "LIVE DATABASE"}`
                         : "OWNER PORTAL • OPERATIONS"
-                    : "AI-POWERED TRAVEL EXPERIENCES"}
+                    : "CURATED TRAVEL EXPERIENCES"}
                 </span>
               </div>
 
@@ -1114,7 +1131,7 @@ export default function TriporaHomeExperience({
                   ? ownerOverview
                     ? `Live telemetry across ${ownerOverview.metrics.totalBookings} bookings, ${ownerOverview.metrics.totalCustomers} customers, ${ownerOverview.metrics.activePackages} active packages, and ${ownerOverview.metrics.pendingCustomRequests} custom quotes awaiting review.`
                     : "Manage live customer bookings, verified revenue and demo transactions, travel packages, destinations, and custom trip quotations."
-                  : "Explore destinations through immersive visuals and AI-powered experiences designed to inspire your next journey."}
+                  : "Find amazing places and plan unforgettable journeys tailored to your pace and style."}
               </p>
 
               {/* Premium CTA Row */}
@@ -1180,7 +1197,7 @@ export default function TriporaHomeExperience({
                     onClick={() => scrollToSection("explore")}
                     className="link-explore-destinations group"
                   >
-                    <span className="text-[#FFFDFE]">EXPLORE DESTINATIONS</span>
+                    <span className="text-[#FFFDFE]">FIND PLACES TO VISIT</span>
                     <span className="text-[#FF9FC7] transition-transform duration-300 group-hover:translate-x-1 group-hover:text-[#FFD1E3]">
                       →
                     </span>
@@ -1434,15 +1451,15 @@ export default function TriporaHomeExperience({
 
                   {/* Bottom Metrics & Interactive Switcher */}
                   <div className="mt-3.5 pt-3 border-t border-white/10">
-                    {/* Destination Metrics */}
+                    {/* Destination Summary Details */}
                     <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
-                      <div>
-                        <span className="text-[#E8CBD8] block uppercase">Coordinates</span>
-                        <span className="text-[#FF9FC7] font-semibold">{activeDestination.coordinates}</span>
+                      <div className="min-w-0">
+                        <span className="text-[#E8CBD8] block uppercase">Location</span>
+                        <span className="text-[#FF9FC7] font-semibold truncate block">{activeDestination.region}</span>
                       </div>
-                      <div>
-                        <span className="text-[#E8CBD8] block uppercase">Elevation</span>
-                        <span className="text-[#FF9FC7] font-semibold">{activeDestination.elevation}</span>
+                      <div className="min-w-0">
+                        <span className="text-[#E8CBD8] block uppercase">Best Season</span>
+                        <span className="text-[#FF9FC7] font-semibold truncate block">{activeDestination.season}</span>
                       </div>
                     </div>
 
@@ -1504,9 +1521,9 @@ export default function TriporaHomeExperience({
                 <>
                   <span className="text-[#FF9FC7] font-semibold">SAKURA EVENING LIGHT</span>
                   <span className="text-white/20">•</span>
-                  <span>AI ITINERARY SYNTHESIS</span>
+                  <span>CUSTOM TRIP PLANS</span>
                   <span className="text-white/20">•</span>
-                  <span>UNCOMPRESSED CAPTURE</span>
+                  <span>CURATED ROUTES</span>
                 </>
               )}
             </div>
@@ -1582,13 +1599,16 @@ export default function TriporaHomeExperience({
                 <button
                   type="button"
                   onClick={() => setModalTab("trips")}
-                  className={`text-[10px] sm:text-[11px] font-mono uppercase tracking-wider px-2.5 sm:px-3 py-1.5 rounded-full border whitespace-nowrap transition-all ${
+                  className={`text-[10px] sm:text-[11px] font-mono uppercase tracking-wider px-2.5 sm:px-3 py-1.5 rounded-full border whitespace-nowrap transition-all inline-flex items-center gap-1.5 ${
                     modalTab === "trips"
                       ? "bg-[#FF9FC7]/25 border-[#FF9FC7] text-[#FFFDFE] font-semibold"
                       : "bg-white/[0.04] border-white/10 text-[#E8CBD8] hover:text-white"
                   }`}
                 >
-                  My Trips ({trips.length})
+                  <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-1.5 6h13M9 21a1 1 0 100-2 1 1 0 000 2zm9 0a1 1 0 100-2 1 1 0 000 2z" />
+                  </svg>
+                  Cart ({trips.length})
                 </button>
               </div>
               <Link
@@ -1596,7 +1616,7 @@ export default function TriporaHomeExperience({
                 onClick={() => setIsExplorerOpen(false)}
                 className="text-[11px] font-mono uppercase tracking-wider text-[#FF9FC7] hover:text-[#FFD1E3] transition-colors"
               >
-                Full Trips View →
+                Open Cart →
               </Link>
             </div>
 
@@ -1716,7 +1736,7 @@ export default function TriporaHomeExperience({
                                 </span>
                                 <div className="flex items-center gap-1.5 flex-shrink-0">
                                   <span className="text-[10px] font-mono text-[#E8CBD8]">
-                                    {dest.elevation}
+                                    {dest.season}
                                   </span>
                                   <button
                                     type="button"
@@ -1779,7 +1799,7 @@ export default function TriporaHomeExperience({
                     onClick={() => void handleLaunchExperience()}
                     className="btn-tripora-cta !py-2.5 !px-6 !text-xs disabled:opacity-60"
                   >
-                    {isPlanningTrip ? "Synthesizing Itinerary..." : "Launch Experience →"}
+                    {isPlanningTrip ? "Creating Trip Plan..." : "Create Trip Plan →"}
                   </button>
                 </div>
               </>
@@ -1836,7 +1856,7 @@ export default function TriporaHomeExperience({
                       onClick={() => setModalTab("trips")}
                       className="text-xs font-mono uppercase tracking-wider px-4 py-2 rounded-full bg-white/[0.07] hover:bg-white/[0.14] border border-white/15 text-[#FFFDFE]"
                     >
-                      View My Trips ({trips.length})
+                      View Cart ({trips.length})
                     </button>
                     <button
                       type="button"
@@ -1949,7 +1969,7 @@ export default function TriporaHomeExperience({
             {modalTab === "trips" && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between text-xs font-mono text-[#E8CBD8]">
-                  <span>Saved Trip Itineraries ({trips.length})</span>
+                  <span>Saved Trip Plans in Cart ({trips.length})</span>
                   <span className="text-[#FF9FC7]">
                     {storageMode === "supabase" ? "Cloud Synced" : "Local Storage"}
                   </span>
@@ -1957,9 +1977,9 @@ export default function TriporaHomeExperience({
 
                 {trips.length === 0 ? (
                   <div className="p-6 rounded-xl bg-white/[0.03] border border-white/10 text-center space-y-2">
-                    <p className="text-sm text-[#FFFDFE]">No saved trips yet.</p>
+                    <p className="text-sm text-[#FFFDFE]">Your Cart is empty.</p>
                     <p className="text-xs text-[#E8CBD8]/80">
-                      Select a destination and click Launch Experience to generate and save your first itinerary.
+                      Pick a place and click Create Trip Plan to save your first trip to Cart.
                     </p>
                   </div>
                 ) : (
@@ -2032,7 +2052,7 @@ export default function TriporaHomeExperience({
                     onClick={() => setIsExplorerOpen(false)}
                     className="btn-tripora-cta !py-2 !px-5 !text-xs"
                   >
-                    Open My Trips →
+                    Open Cart →
                   </Link>
                 </div>
               </div>
@@ -3286,7 +3306,7 @@ export default function TriporaHomeExperience({
                 My Bookings
               </Link>
               <Link href="/trips" className="hover:text-[#FF9FC7] transition-colors">
-                My Trips
+                Cart
               </Link>
             </>
           )}

@@ -105,6 +105,7 @@ interface LocalBookingStoreData {
 
 const LOCAL_STORE_PATH = path.join(os.tmpdir(), "tripora-booking-store-v1.json");
 const CURRENT_STORE_VERSION = 1;
+let supabaseSeedSyncChecked = false;
 
 let mutexChain: Promise<unknown> = Promise.resolve();
 
@@ -188,11 +189,21 @@ async function readLocalStore(): Promise<LocalBookingStoreData> {
       Array.isArray(parsed.quotations) &&
       Array.isArray(parsed.bookings)
     ) {
-      return {
+      const seedPackages = createSeedPackages();
+      const existingSlugs = new Set(parsed.packages.map((p) => p.slug));
+      const missingSeeds = seedPackages.filter((p) => !existingSlugs.has(p.slug));
+      const mergedPackages =
+        missingSeeds.length > 0 ? [...parsed.packages, ...missingSeeds] : parsed.packages;
+      const nextStore: LocalBookingStoreData = {
         ...parsed,
+        packages: mergedPackages,
         payments: Array.isArray(parsed.payments) ? parsed.payments : [],
         webhookEvents: Array.isArray(parsed.webhookEvents) ? parsed.webhookEvents : [],
       };
+      if (missingSeeds.length > 0) {
+        await writeLocalStore(nextStore);
+      }
+      return nextStore;
     }
   } catch {
     // Store missing or unreadable; initialize fresh seeded store
@@ -586,17 +597,27 @@ export async function listTravelPackages(
     if (
       pkgRes.ok &&
       Array.isArray(pkgRes.data) &&
-      pkgRes.data.length === 0 &&
-      !includeUnpublished &&
+      !supabaseSeedSyncChecked &&
       isSupabaseWriteConfigured()
     ) {
-      const seeded = await ensureSeedPackagesInSupabase();
-      if (seeded) {
-        [pkgRes, depRes, destData] = await Promise.all([
-          supabaseRest<DbPackageRow[]>(pkgQuery),
-          supabaseRest<DbDepartureRow[]>("package_departures?select=*&order=departure_date.asc"),
-          listDestinations("", { includeHidden: false }),
-        ]);
+      supabaseSeedSyncChecked = true;
+      const allSlugCheck = await supabaseRest<Array<{ slug: string }>>(
+        "travel_packages?select=slug",
+        { requireWriteKey: true }
+      );
+      const existingSlugs = new Set((allSlugCheck.data || []).map((r) => r.slug));
+      const hasMissingSeedPkg = createSeedPackages().some((s) => !existingSlugs.has(s.slug));
+      if (pkgRes.data.length === 0 || hasMissingSeedPkg) {
+        const seeded = await ensureSeedPackagesInSupabase();
+        if (seeded) {
+          [pkgRes, depRes, destData] = await Promise.all([
+            supabaseRest<DbPackageRow[]>(pkgQuery, {
+              requireWriteKey: includeUnpublished && isSupabaseWriteConfigured(),
+            }),
+            supabaseRest<DbDepartureRow[]>("package_departures?select=*&order=departure_date.asc"),
+            listDestinations("", { includeHidden: includeUnpublished }),
+          ]);
+        }
       }
     }
 
@@ -636,9 +657,13 @@ export async function listTravelPackages(
             group_discount_percent: Number(row.group_discount_percent),
             image_url: row.image_url,
             gallery_images:
-              Array.isArray(row.gallery_images) && row.gallery_images.length > 0
+              Array.isArray(row.gallery_images) &&
+              row.gallery_images.length >= (seed?.gallery_images?.length || 1)
                 ? row.gallery_images
-                : seed?.gallery_images || [row.image_url],
+                : seed?.gallery_images ||
+                  (Array.isArray(row.gallery_images) && row.gallery_images.length > 0
+                    ? row.gallery_images
+                    : [row.image_url]),
             accommodation_details:
               row.accommodation_details ?? seed?.accommodation_details ?? "",
             transportation_details:
@@ -647,7 +672,15 @@ export async function listTravelPackages(
               row.cancellation_policy ?? seed?.cancellation_policy ?? "",
             inclusions: Array.isArray(row.inclusions) ? row.inclusions : [],
             exclusions: Array.isArray(row.exclusions) ? row.exclusions : [],
-            itinerary: Array.isArray(row.itinerary) ? row.itinerary : [],
+            itinerary:
+              Array.isArray(row.itinerary) &&
+              row.itinerary.length >= (seed?.itinerary?.length || 0)
+                ? row.itinerary.map((day, idx) =>
+                    !day.places && seed?.itinerary?.[idx]?.places
+                      ? { ...day, places: seed.itinerary[idx].places }
+                      : day
+                  )
+                : seed?.itinerary || (Array.isArray(row.itinerary) ? row.itinerary : []),
             optional_addons: Array.isArray(row.optional_addons) ? row.optional_addons : [],
             departures: departuresByPkg.get(row.id) || [],
             publish_status: publishStatus,
@@ -672,19 +705,35 @@ export async function listTravelPackages(
 
   return withStoreLock(async () => {
     const store = await readLocalStore();
+    const seedFallbackBySlug = new Map(createSeedPackages().map((p) => [p.slug, p]));
     const filteredByPublish = store.packages
-      .map((p) => ({
-        ...p,
-        publish_status: (p.publish_status ||
-          (p.is_active ? "published" : "unpublished")) as PackagePublishStatus,
-        gallery_images:
-          Array.isArray(p.gallery_images) && p.gallery_images.length > 0
-            ? p.gallery_images
-            : [p.image_url],
-        accommodation_details: p.accommodation_details || "",
-        transportation_details: p.transportation_details || "",
-        cancellation_policy: p.cancellation_policy || "",
-      }))
+      .map((p) => {
+        const seed = seedFallbackBySlug.get(p.slug);
+        return {
+          ...p,
+          publish_status: (p.publish_status ||
+            (p.is_active ? "published" : "unpublished")) as PackagePublishStatus,
+          gallery_images:
+            Array.isArray(p.gallery_images) &&
+            p.gallery_images.length >= (seed?.gallery_images?.length || 1)
+              ? p.gallery_images
+              : seed?.gallery_images ||
+                (Array.isArray(p.gallery_images) && p.gallery_images.length > 0
+                  ? p.gallery_images
+                  : [p.image_url]),
+          itinerary:
+            Array.isArray(p.itinerary) && p.itinerary.length >= (seed?.itinerary?.length || 0)
+              ? p.itinerary.map((day, idx) =>
+                  !day.places && seed?.itinerary?.[idx]?.places
+                    ? { ...day, places: seed.itinerary[idx].places }
+                    : day
+                )
+              : seed?.itinerary || (Array.isArray(p.itinerary) ? p.itinerary : []),
+          accommodation_details: p.accommodation_details || "",
+          transportation_details: p.transportation_details || "",
+          cancellation_policy: p.cancellation_policy || "",
+        };
+      })
       .filter((p) => {
         if (includeUnpublished) return true;
         return p.publish_status === "published" && p.is_active && destById.has(p.destination_id);
@@ -4466,6 +4515,14 @@ function buildDemoOutcomeResult(input: {
     attemptStatus = "pending";
     failureReason = `DEMO MODE: Simulated ${descriptor} payment awaiting confirmation (no funds transferred).`;
     eventSummary = failureReason;
+  } else if (input.outcome === "user_dropped") {
+    nextBookingPaymentStatus = currentPaid > 0 ? "partially_paid" : "pending";
+    attemptStatus = "cancelled";
+    failureCode = "USER_DROPPED";
+    failureReason =
+      sanitizeText(input.failureReason || "", 240) ||
+      `DEMO MODE: Customer dropped/cancelled ${descriptor} payment. Booking preserved for retry.`;
+    eventSummary = failureReason;
   } else {
     nextBookingPaymentStatus = currentPaid > 0 ? "partially_paid" : "failed";
     attemptStatus = "failed";
@@ -5490,7 +5547,12 @@ export async function processDemoPaymentForBooking(input: {
   if (!VALID_DEMO_METHODS.has(input.methodId)) {
     return { ok: false, status: 400, error: "Invalid demo payment method selected." };
   }
-  if (input.outcome !== "success" && input.outcome !== "failed" && input.outcome !== "pending") {
+  if (
+    input.outcome !== "success" &&
+    input.outcome !== "failed" &&
+    input.outcome !== "pending" &&
+    input.outcome !== "user_dropped"
+  ) {
     return { ok: false, status: 400, error: "Invalid demo outcome requested." };
   }
 

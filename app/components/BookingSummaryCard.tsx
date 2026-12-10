@@ -273,12 +273,12 @@ export default function BookingSummaryCard({
         className="btn-tripora-cta w-full justify-center !py-3.5 disabled:opacity-50 disabled:cursor-not-allowed"
         id="btn-submit-booking"
       >
-        {submitting ? "Saving Reservation & Opening Checkout..." : ctaLabel}
+        {submitting ? "Saving Booking & Opening Payment..." : ctaLabel}
       </button>
 
       <div className="p-3 rounded-xl bg-white/[0.04] border border-white/10 text-[11px] font-mono text-[#E8CBD8]/85 leading-relaxed">
-        Saves and verifies your reservation reference, then opens{" "}
-        <span className="text-[#FFD1E3]">Payment Method Selection</span> (UPI, Cards &amp; Net Banking) automatically.
+        Saves your booking and opens{" "}
+        <span className="text-[#FFD1E3]">Payment Choices</span> (Wallet, Netbanking, Cards &amp; Scan QR) automatically.
       </div>
     </aside>
   );

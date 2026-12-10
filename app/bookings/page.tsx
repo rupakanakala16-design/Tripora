@@ -92,13 +92,13 @@ export default function MyBookingsPage() {
           <div>
             <div className="editorial-badge mb-3">
               <span className="w-1.5 h-1.5 rounded-full bg-[#FF6FAE]" />
-              <span>PROTECTED GUEST RESERVATIONS</span>
+              <span>YOUR BOOKINGS</span>
             </div>
             <h1 className="font-display font-extrabold text-3xl sm:text-5xl text-[#FFFDFE] tracking-tight">
               My Bookings ({bookings.length})
             </h1>
             <p className="text-sm text-[#E8CBD8]/80 max-w-2xl mt-2 font-light">
-              View reservations made in your current encrypted guest session. Bookings from other customers are strictly isolated.
+              View all trips you have booked and check their payment status anytime.
             </p>
           </div>
 
@@ -117,7 +117,7 @@ export default function MyBookingsPage() {
 
         {loading && (
           <div className="bento-card-glass p-10 text-center text-xs font-mono text-[#E8CBD8]">
-            Loading your reservations...
+            Loading your bookings...
           </div>
         )}
 
@@ -128,10 +128,10 @@ export default function MyBookingsPage() {
         {!loading && !error && bookings.length === 0 && (
           <div className="bento-card-glass p-10 text-center space-y-4">
             <p className="text-lg font-medium text-[#FFFDFE]">
-              No bookings recorded in this browser session yet.
+              No bookings yet.
             </p>
             <p className="text-xs text-[#E8CBD8]/80 max-w-md mx-auto">
-              Book a curated travel package or accept an owner custom trip quotation to see your reservation cards here.
+              Book a travel package or accept a custom trip quote to see your bookings here.
             </p>
             <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
               <Link href="/packages" className="btn-tripora-cta !py-2.5 !px-6 !text-xs">
@@ -235,7 +235,7 @@ export default function MyBookingsPage() {
                         >
                           {isBookingPartiallyPaid(b.payment_status)
                             ? `Pay Balance ${formatINR(b.remaining_balance ?? b.total_amount)} →`
-                            : `Proceed to Payment ${formatINR(b.total_amount)} →`}
+                            : `Continue to Payment ${formatINR(b.total_amount)} →`}
                         </Link>
                       )}
                     <Link
@@ -259,10 +259,10 @@ export default function MyBookingsPage() {
                 RETURNING GUEST ACCESS
               </span>
               <h2 className="font-display font-bold text-xl text-[#FFFDFE] mt-1">
-                Locate a Booking by Reference &amp; Email
+                Find a Booking by Reference &amp; Email
               </h2>
               <p className="text-xs text-[#E8CBD8]/75 mt-1">
-                Using a different browser or cleared session? Enter both your booking reference number and primary traveller email to unlock your reservation securely.
+                Using another device? Enter your booking reference number and email to view your booking.
               </p>
             </div>
 

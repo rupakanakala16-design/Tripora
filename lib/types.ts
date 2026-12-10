@@ -34,6 +34,13 @@ export interface FavoriteRecord {
   destination?: DestinationRecord;
 }
 
+export interface ItineraryPlaceHighlight {
+  name: string;
+  description: string;
+  image: string;
+  imageAlt?: string;
+}
+
 export interface ItineraryDay {
   day: number;
   title: string;
@@ -41,6 +48,7 @@ export interface ItineraryDay {
   timeLabel?: string;
   image?: string;
   imageAlt?: string;
+  places?: ItineraryPlaceHighlight[];
   activities?: string[];
   activity: string;
   atmosphere: string;

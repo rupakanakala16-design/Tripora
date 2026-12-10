@@ -57,7 +57,17 @@ async function readLocalDestinationsStore(): Promise<DestinationRecord[]> {
     const raw = await fs.readFile(LOCAL_DESTINATIONS_STORE_PATH, "utf8");
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed.map((d) => enrichDestination(d));
+      const existingList = parsed.map((d) => enrichDestination(d));
+      const existingIds = new Set(existingList.map((d) => d.id));
+      const missingSeeds = INITIAL_DESTINATIONS.filter((d) => !existingIds.has(d.id)).map((d) =>
+        enrichDestination(d)
+      );
+      if (missingSeeds.length > 0) {
+        const merged = [...existingList, ...missingSeeds];
+        await writeLocalDestinationsStore(merged);
+        return merged;
+      }
+      return existingList;
     }
   } catch {
     // Seed initial destinations

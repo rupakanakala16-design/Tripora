@@ -44,14 +44,14 @@ export default function TravellerDetailsForm({
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/10">
         <div>
           <span className="text-[10px] font-mono uppercase tracking-widest text-[#FF9FC7] block">
-            PASSENGER MANIFEST
+            YOUR DETAILS
           </span>
           <h2 className="font-display font-bold text-xl text-[#FFFDFE]">
-            Traveller Details
+            Main Contact &amp; Guests
           </h2>
         </div>
         <span className="text-[10px] font-mono px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/15 text-[#E8CBD8]">
-          Guest Checkout (No Login Required)
+          Quick Guest Booking
         </span>
       </div>
 
@@ -194,7 +194,7 @@ export default function TravellerDetailsForm({
       </div>
 
       <p className="text-[11px] font-mono text-[#E8CBD8]/70 leading-relaxed">
-        Notice: Only essential contact information is collected for booking coordination. Guest reservations are stored under an encrypted browser session token until Google Sign-In linking is enabled.
+        We only ask for contact details needed to arrange your trip safely.
       </p>
     </div>
   );
