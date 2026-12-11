@@ -365,25 +365,31 @@ export default function BookNowJourney({ initialSlug }: { initialSlug: string })
   const coveredPlaces = useMemo(() => {
     if (!pkg) return [];
     if (Array.isArray(pkg.itinerary) && pkg.itinerary.length > 0) {
-      return pkg.itinerary.map((day, idx) => ({
-        key: `day-${day.day}-${idx}`,
-        dayLabel: `Day ${day.day}`,
-        timeLabel: day.timeOfDay || day.timeLabel || "Full Day",
-        title: day.title,
-        description:
-          day.activity ||
-          (Array.isArray(day.activities) ? day.activities[0] : "") ||
-          pkg.summary,
-        activities: Array.isArray(day.activities) ? day.activities : [],
-        places: Array.isArray(day.places) ? day.places : [],
-        atmosphere: day.atmosphere,
-        image: resolvePackagePlaceImage({
+      const usedDayImages: string[] = [];
+      return pkg.itinerary.map((day, idx) => {
+        const image = resolvePackagePlaceImage({
           dayImage: day.image,
           galleryImages: pkg.gallery_images,
           packageImage: pkg.image_url,
           index: idx,
-        }),
-      }));
+          usedImages: usedDayImages,
+        });
+        usedDayImages.push(image);
+        return {
+          key: `day-${day.day}-${idx}`,
+          dayLabel: `Day ${day.day}`,
+          timeLabel: day.timeOfDay || day.timeLabel || "Full Day",
+          title: day.title,
+          description:
+            day.activity ||
+            (Array.isArray(day.activities) ? day.activities[0] : "") ||
+            pkg.summary,
+          activities: Array.isArray(day.activities) ? day.activities : [],
+          places: Array.isArray(day.places) ? day.places : [],
+          atmosphere: day.atmosphere,
+          image,
+        };
+      });
     }
     return [
       {
@@ -417,6 +423,10 @@ export default function BookNowJourney({ initialSlug }: { initialSlug: string })
         for (let i = 0; i < day.places.length; i++) {
           const stop = day.places[i];
           if (!stop.image || seenNames.has(stop.name.toLowerCase())) continue;
+          // Never repeat a photo on screen: skip a stop whose image is already
+          // the day card hero (that place is shown there) or was already used
+          // for another place in this itinerary.
+          if (stop.image === day.image || seenImages.has(stop.image)) continue;
           seenNames.add(stop.name.toLowerCase());
           seenImages.add(stop.image);
           items.push({
@@ -1228,7 +1238,7 @@ export default function BookNowJourney({ initialSlug }: { initialSlug: string })
                   </div>
 
                   {/* Responsive Multi-Location Image Gallery (shown when days have stop photos) */}
-                  {itineraryHighlightLocations.length > 1 && (
+                  {itineraryHighlightLocations.length >= 1 && (
                     <div className="pt-2 space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <span

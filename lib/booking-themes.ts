@@ -364,15 +364,34 @@ export function resolvePackagePlaceImage(input: {
   galleryImages?: string[] | null;
   packageImage: string;
   index: number;
+  usedImages?: string[] | null;
 }): string {
-  if (input.dayImage && input.dayImage.trim()) {
-    return input.dayImage.trim();
-  }
+  const used = new Set(
+    (Array.isArray(input.usedImages) ? input.usedImages : [])
+      .filter((x) => typeof x === "string" && x.trim().length > 0)
+      .map((x) => x.trim())
+  );
   const gallery = Array.isArray(input.galleryImages)
-    ? input.galleryImages.filter((x) => typeof x === "string" && x.trim().length > 0)
+    ? input.galleryImages
+        .filter((x) => typeof x === "string" && x.trim().length > 0)
+        .map((x) => x.trim())
     : [];
+  const dayImage =
+    input.dayImage && input.dayImage.trim() ? input.dayImage.trim() : "";
+  if (dayImage && !used.has(dayImage)) {
+    return dayImage;
+  }
+  // Deterministic fallback: scan the gallery from this day's index for the
+  // first image not already used elsewhere in the itinerary.
   if (gallery.length > 0) {
+    for (let offset = 0; offset < gallery.length; offset++) {
+      const candidate = gallery[(input.index + offset) % gallery.length];
+      if (!used.has(candidate)) return candidate;
+    }
+    // Every gallery image is already used: keep the day's own image rather
+    // than repeating another day's photograph (or the package cover).
+    if (dayImage) return dayImage;
     return gallery[input.index % gallery.length];
   }
-  return input.packageImage;
+  return dayImage || input.packageImage;
 }

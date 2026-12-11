@@ -382,8 +382,10 @@ export function createSeedPackages(): TravelPackage[] {
       image_url: "/destinations/dolomites.jpg",
       gallery_images: [
         "/destinations/dolomites.jpg",
-        "/tripora-swiss.jpg",
+        "/destinations/dolomites-seceda.jpg",
         "/travel-poster.jpg",
+        "/destinations/dolomites-lago-di-braies.jpg",
+        "/tripora-swiss.jpg",
       ],
       accommodation_details:
         "4 nights in luxury timber alpine chalets across Val Gardena and Cortina with thermal spa access.",
@@ -431,8 +433,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Seceda Ridgeline & Alpe di Siusi",
           timeOfDay: "Dawn → Evening",
           timeLabel: "Dawn → Evening",
-          image: "/tripora-swiss.jpg",
-          imageAlt: "High alpine timber lodge reflecting jagged snow peaks in calm mountain water",
+          image: "/destinations/dolomites-seceda.jpg",
+          imageAlt: "Seceda cable car rising above a sea of clouds toward the jagged ridgeline",
           activities: [
             "First-ascent cable car to the Seceda jagged mountain crest.",
             "Traverse high pasture huts across Alpe di Siusi with South Tyrolean hearth lunch.",
@@ -461,8 +463,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Lago di Braies & Cortina Thermal Sanctuary",
           timeOfDay: "Dawn → Evening",
           timeLabel: "Dawn → Evening",
-          image: "/tripora-swiss.jpg",
-          imageAlt: "Alpine lake chalet glowing warmly at twilight",
+          image: "/destinations/dolomites-lago-di-braies.jpg",
+          imageAlt: "Turquoise Lago di Braies ringed by Dolomite peaks with stone cairns on its shore",
           activities: [
             "Early-morning shoreline walk along emerald alpine waters before peak hours.",
             "Check-in to Cortina boutique chalet with evening thermal spa relaxation.",
@@ -476,8 +478,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Morning Alpine Light & Scenic Departure",
           timeOfDay: "Morning → Midday",
           timeLabel: "Morning → Midday",
-          image: "/destinations/dolomites.jpg",
-          imageAlt: "Dolomites morning valley panorama",
+          image: "/tripora-swiss.jpg",
+          imageAlt: "Alpine lake chalet reflecting pink-lit Dolomite peaks at dawn",
           activities: [
             "Unhurried alpine breakfast overlooking Cortina peaks.",
             "Private 4x4 descent transfer to Venice Marco Polo or Bolzano.",
@@ -726,7 +728,12 @@ export function createSeedPackages(): TravelPackage[] {
       group_discount_threshold: 4,
       group_discount_percent: 5,
       image_url: "/bg.jpg",
-      gallery_images: ["/bg.jpg", "/destinations/goa.jpg", "/bg.jpg"],
+      gallery_images: [
+        "/bg.jpg",
+        "/destinations/goa.jpg",
+        "/destinations/goa-fontainhas.jpg",
+        "/destinations/goa-palolem-rocks.jpg",
+      ],
       accommodation_details:
         "3 nights beachfront boutique resort near Palolem & Agonda with daily coastal breakfast.",
       transportation_details:
@@ -788,8 +795,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Fontainhas Lanes & Heritage Fort",
           timeOfDay: "Morning → Evening",
           timeLabel: "Morning → Evening",
-          image: "/destinations/goa.jpg",
-          imageAlt: "Goa coastal horizon",
+          image: "/destinations/goa-fontainhas.jpg",
+          imageAlt: "Fontainhas heritage lane with azulejo-tiled Portuguese-era houses in Panjim",
           activities: [
             "Guided morning walk through Panjim's pastel Latin Quarter.",
             "Evening seafood tasting overlooking the sea.",
@@ -803,8 +810,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Morning Shore Coffee & Departure",
           timeOfDay: "Morning",
           timeLabel: "Morning",
-          image: "/bg.jpg",
-          imageAlt: "Morning coastal shoreline",
+          image: "/destinations/goa-palolem-rocks.jpg",
+          imageAlt: "Morning light over the rocky Palolem Beach shoreline",
           activities: [
             "Unhurried breakfast by the beach.",
             "Private transfer to airport or railway station.",
@@ -837,7 +844,13 @@ export function createSeedPackages(): TravelPackage[] {
       group_discount_threshold: 4,
       group_discount_percent: 5,
       image_url: "/destinations/manali-rohtang.jpg",
-      gallery_images: ["/destinations/manali-rohtang.jpg", "/destinations/manali.jpg"],
+      gallery_images: [
+        "/destinations/manali-rohtang.jpg",
+        "/destinations/manali-solang.jpg",
+        "/destinations/manali-hadimba.jpg",
+        "/destinations/manali-naggar.jpg",
+        "/destinations/manali-mall-road.jpg",
+      ],
       accommodation_details:
         "3 nights hillside timber boutique cottage overlooking Kullu Valley pine slopes with breakfast and dinner.",
       transportation_details:
@@ -877,8 +890,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Solang Valley & Atal Tunnel Snow",
           timeOfDay: "Morning → Late Afternoon",
           timeLabel: "Morning → Late Afternoon",
-          image: "/destinations/manali.jpg",
-          imageAlt: "Solang Valley alpine meadows framed by evergreens",
+          image: "/destinations/manali-solang.jpg",
+          imageAlt: "Snow-covered Solang Valley slopes with skiers beneath pine forests",
           activities: [
             "Morning drive into open alpine meadows at Solang Valley.",
             "Cross Atal Tunnel for Lahaul valley views before sunset.",
@@ -892,8 +905,22 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Hadimba Cedar Grove & Naggar Castle",
           timeOfDay: "Morning → Dusk",
           timeLabel: "Morning → Dusk",
-          image: "/destinations/manali-rohtang.jpg",
-          imageAlt: "Himachal mountain cedar valley",
+          image: "/destinations/manali-hadimba.jpg",
+          imageAlt: "Deodar cedar grove around Hadimba Devi Temple in Manali",
+          places: [
+            {
+              name: "Hadimba Devi Temple Cedar Grove",
+              description: "Visit the 16th-century wooden Hadimba Devi Temple nestled in towering deodars.",
+              image: "/destinations/manali-hadimba.jpg",
+              imageAlt: "Deodar cedar forest clearing at Hadimba Devi Temple",
+            },
+            {
+              name: "Naggar Heritage Castle",
+              description: "Scenic afternoon drive across Naggar Heritage Castle with Kullu Valley viewpoints.",
+              image: "/destinations/manali-naggar.jpg",
+              imageAlt: "Kullu Valley town seen from the Naggar hillside",
+            },
+          ],
           activities: [
             "Visit 16th-century wooden Hadimba Devi Temple nestled in towering deodars.",
             "Scenic afternoon drive across Naggar Heritage Castle.",
@@ -907,8 +934,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Mountain Morning & Departure",
           timeOfDay: "Morning",
           timeLabel: "Morning",
-          image: "/destinations/manali.jpg",
-          imageAlt: "Green Manali hillside morning",
+          image: "/destinations/manali-mall-road.jpg",
+          imageAlt: "Manali Mall Road on a bright morning in the hill town",
           activities: [
             "Relaxed breakfast looking at morning valley mist.",
             "Drop-off at Manali bus stand or Bhuntar Airport.",
@@ -941,7 +968,11 @@ export function createSeedPackages(): TravelPackage[] {
       group_discount_threshold: 0,
       group_discount_percent: 0,
       image_url: "/destinations/kerala.jpg",
-      gallery_images: ["/destinations/kerala.jpg", "/destinations/munnar.jpg"],
+      gallery_images: [
+        "/destinations/kerala.jpg",
+        "/destinations/kerala-kumarakom.jpg",
+        "/destinations/kerala-kochi.jpg",
+      ],
       accommodation_details:
         "1 night Kumarakom lake resort + 1 night private AC traditional wooden Kettuvallam houseboat with full Kerala meals.",
       transportation_details:
@@ -965,8 +996,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Kumarakom Lagoon Arrival",
           timeOfDay: "Afternoon → Sunset",
           timeLabel: "Afternoon → Sunset",
-          image: "/destinations/kerala.jpg",
-          imageAlt: "Traditional wooden boat floating along green coconut-lined Kerala canal",
+          image: "/destinations/kerala-kumarakom.jpg",
+          imageAlt: "Kumarakom lakeside resort lawns and lagoon cottages among coconut palms",
           activities: [
             "Pickup from Cochin and scenic drive to Kumarakom lakefront.",
             "Sunset lakeside tea watching canoes pass.",
@@ -995,8 +1026,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Morning Birdsong & Cochin Return",
           timeOfDay: "Morning",
           timeLabel: "Morning",
-          image: "/destinations/kerala.jpg",
-          imageAlt: "Morning light over Kerala canals",
+          image: "/destinations/kerala-kochi.jpg",
+          imageAlt: "Chinese fishing nets silhouetted at sunset over Kochi harbour",
           activities: [
             "Wake up to tranquil mist over paddy fields and lagoon canals.",
             "Morning disembarkation and private transfer back to Cochin.",
@@ -1029,7 +1060,12 @@ export function createSeedPackages(): TravelPackage[] {
       group_discount_threshold: 4,
       group_discount_percent: 5,
       image_url: "/destinations/jaipur.jpg",
-      gallery_images: ["/destinations/jaipur.jpg", "/destinations/jaipur-amber.jpg"],
+      gallery_images: [
+        "/destinations/jaipur.jpg",
+        "/destinations/jaipur-amber.jpg",
+        "/destinations/jaipur-bapu-bazaar.jpg",
+        "/destinations/jaipur-jal-mahal.jpg",
+      ],
       accommodation_details:
         "2 nights heritage haveli-style hotel in central Jaipur with daily Rajasthani & continental breakfast.",
       transportation_details:
@@ -1083,8 +1119,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Bapu Bazaar Crafts & Departure",
           timeOfDay: "Morning",
           timeLabel: "Morning",
-          image: "/destinations/jaipur.jpg",
-          imageAlt: "Warm sunlit architecture in Jaipur",
+          image: "/destinations/jaipur-bapu-bazaar.jpg",
+          imageAlt: "Evening shopping lanes of Bapu Bazaar in Jaipur's Pink City",
           activities: [
             "Breakfast and relaxed block-print textile browse at local bazaars.",
             "Drop-off at Jaipur Airport or Railway Station.",
@@ -1117,7 +1153,13 @@ export function createSeedPackages(): TravelPackage[] {
       group_discount_threshold: 4,
       group_discount_percent: 5,
       image_url: "/destinations/kashmir.jpg",
-      gallery_images: ["/destinations/kashmir.jpg", "/destinations/kashmir-gulmarg.jpg"],
+      gallery_images: [
+        "/destinations/kashmir.jpg",
+        "/destinations/kashmir-gardens.jpg",
+        "/destinations/kashmir-gulmarg.jpg",
+        "/destinations/kashmir-pahalgam.jpg",
+        "/destinations/kashmir-srinagar.jpg",
+      ],
       accommodation_details:
         "1 night carved cedar Dal Lake houseboat + 3 nights heated Srinagar & Gulmarg boutique hotels with breakfast and dinner.",
       transportation_details:
@@ -1157,8 +1199,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Mughal Gardens & Boulevard Walk",
           timeOfDay: "Morning → Dusk",
           timeLabel: "Morning → Dusk",
-          image: "/destinations/kashmir.jpg",
-          imageAlt: "Dal Lake reflection in Srinagar",
+          image: "/destinations/kashmir-gardens.jpg",
+          imageAlt: "Charbagh water channel through terraced Mughal gardens above Dal Lake",
           activities: [
             "Explore Shalimar Bagh, Nishat Bagh terraces, and Hazratbal lakeside.",
             "Evening Kashmiri Kahwa tea along Boulevard Road.",
@@ -1187,8 +1229,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Pahalgam Saffron Valleys & Lidder River",
           timeOfDay: "Full Day",
           timeLabel: "Full Day",
-          image: "/destinations/kashmir-gulmarg.jpg",
-          imageAlt: "Snow peaks overlooking Kashmir pine valley",
+          image: "/destinations/kashmir-pahalgam.jpg",
+          imageAlt: "Lidder River rushing through the green Pahalgam valley",
           activities: [
             "Drive along Pampore saffron fields to crystal-clear Lidder River in Pahalgam.",
             "Relax along riverside walking trails before returning to Srinagar.",
@@ -1202,8 +1244,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Morning Tea & Srinagar Departure",
           timeOfDay: "Morning",
           timeLabel: "Morning",
-          image: "/destinations/kashmir.jpg",
-          imageAlt: "Morning reflection on Dal Lake",
+          image: "/destinations/kashmir-srinagar.jpg",
+          imageAlt: "Terraced lakeside gardens looking over Dal Lake at sunrise",
           activities: [
             "Morning Kahwa breakfast overlooking Dal Lake.",
             "Private transfer to Srinagar Airport.",
@@ -1236,7 +1278,12 @@ export function createSeedPackages(): TravelPackage[] {
       group_discount_threshold: 0,
       group_discount_percent: 0,
       image_url: "/destinations/ooty.jpg",
-      gallery_images: ["/destinations/ooty.jpg", "/destinations/ooty-lake.jpg"],
+      gallery_images: [
+        "/destinations/ooty.jpg",
+        "/destinations/ooty-lake.jpg",
+        "/destinations/ooty-doddabetta-view.jpg",
+        "/destinations/ooty-train.jpg",
+      ],
       accommodation_details:
         "2 nights Colonial-style hillside cottage retreat surrounded by Ooty eucalyptus & tea groves with breakfast.",
       transportation_details:
@@ -1275,7 +1322,7 @@ export function createSeedPackages(): TravelPackage[] {
           timeOfDay: "Morning → Sunset",
           timeLabel: "Morning → Sunset",
           image: "/destinations/ooty-lake.jpg",
-          imageAlt: "Calm pine-rimmed waters of Pykara Lake near Ooty",
+          imageAlt: "Calm eucalyptus-rimmed waters of Pykara Lake near Ooty",
           activities: [
             "Morning drive past rolling pine meadows to calm Pykara Lake and waterfalls.",
             "Afternoon views over tea valleys at Dolphin's Nose in Coonoor.",
@@ -1289,8 +1336,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Doddabetta Peak & Scenic Return",
           timeOfDay: "Morning",
           timeLabel: "Morning",
-          image: "/destinations/ooty.jpg",
-          imageAlt: "Misty green Nilgiri slopes",
+          image: "/destinations/ooty-doddabetta-view.jpg",
+          imageAlt: "Doddabetta Peak panorama over the misty Nilgiri hills near Ooty",
           activities: [
             "Sunrise visit to Doddabetta Peak lookout.",
             "Scenic descent to Coimbatore for your return journey.",
@@ -1323,7 +1370,11 @@ export function createSeedPackages(): TravelPackage[] {
       group_discount_threshold: 4,
       group_discount_percent: 5,
       image_url: "/destinations/munnar.jpg",
-      gallery_images: ["/destinations/munnar.jpg", "/destinations/kerala.jpg"],
+      gallery_images: [
+        "/destinations/munnar.jpg",
+        "/destinations/munnar-tea-plantation.jpg",
+        "/destinations/munnar-mattupetty.jpg",
+      ],
       accommodation_details:
         "2 nights valley-facing hillside tea estate resort with daily breakfast.",
       transportation_details:
@@ -1346,7 +1397,7 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Waterfalls & Velvet Tea Estates Arrival",
           timeOfDay: "Afternoon → Dusk",
           timeLabel: "Afternoon → Dusk",
-          image: "/destinations/munnar.jpg",
+          image: "/destinations/munnar-tea-plantation.jpg",
           imageAlt: "Rolling green sculpted tea plantations across Munnar hills",
           activities: [
             "Scenic climb from Cochin stopping by Cheeyappara and Valara waterfalls.",
@@ -1361,8 +1412,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Eravikulam Ridges & Mattupetty Dam",
           timeOfDay: "Morning → Evening",
           timeLabel: "Morning → Evening",
-          image: "/destinations/munnar.jpg",
-          imageAlt: "Munnar green hills and tea trails",
+          image: "/destinations/munnar-mattupetty.jpg",
+          imageAlt: "Mattupetty reservoir lake ringed by Munnar tea hills",
           activities: [
             "Morning ridge walk around Eravikulam slopes and Top Station panorama.",
             "Stop by Mattupetty Lake and Echo Point before evening tea.",
@@ -1410,7 +1461,12 @@ export function createSeedPackages(): TravelPackage[] {
       group_discount_threshold: 4,
       group_discount_percent: 5,
       image_url: "/destinations/darjeeling-peaks.jpg",
-      gallery_images: ["/destinations/darjeeling-peaks.jpg", "/destinations/darjeeling.jpg"],
+      gallery_images: [
+        "/destinations/darjeeling-peaks.jpg",
+        "/destinations/darjeeling.jpg",
+        "/destinations/darjeeling-tea-garden.jpg",
+        "/destinations/darjeeling-tiger-hill-view.jpg",
+      ],
       accommodation_details:
         "3 nights mountain heritage hotel near Observatory Hill / Mall Road with daily breakfast and dinner.",
       transportation_details:
@@ -1465,8 +1521,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "First-Flush Tea Estate Walk & Mirik",
           timeOfDay: "Morning → Dusk",
           timeLabel: "Morning → Dusk",
-          image: "/destinations/darjeeling.jpg",
-          imageAlt: "Terraced Darjeeling tea slopes",
+          image: "/destinations/darjeeling-tea-garden.jpg",
+          imageAlt: "Morning mist drifting over a Darjeeling tea garden",
           activities: [
             "Guided walk across fragrant green tea bushes and artisanal tea tasting.",
             "Scenic afternoon drive past Mirik pine lake.",
@@ -1480,8 +1536,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Crisp Mountain Breakfast & Departure",
           timeOfDay: "Morning",
           timeLabel: "Morning",
-          image: "/destinations/darjeeling-peaks.jpg",
-          imageAlt: "Clear Himalayan peaks above Darjeeling",
+          image: "/destinations/darjeeling-tiger-hill-view.jpg",
+          imageAlt: "Kanchenjunga snow range floating above layered Darjeeling hills at dawn",
           activities: [
             "Warm Himalayan breakfast looking over valley clouds.",
             "Drop-off at Bagdogra Airport or NJP Station.",
@@ -1514,7 +1570,11 @@ export function createSeedPackages(): TravelPackage[] {
       group_discount_threshold: 0,
       group_discount_percent: 0,
       image_url: "/destinations/rishikesh.jpg",
-      gallery_images: ["/destinations/rishikesh.jpg"],
+      gallery_images: [
+        "/destinations/rishikesh-triveni-ghat.jpg",
+        "/destinations/rishikesh-laxman-jhula.jpg",
+        "/destinations/rishikesh.jpg",
+      ],
       accommodation_details:
         "2 nights peaceful river-facing boutique hotel near Tapovan / Laxman Jhula with breakfast & herbal tea.",
       transportation_details:
@@ -1538,8 +1598,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Arrival & Triveni Ghat Sunset Aarti",
           timeOfDay: "Afternoon → Evening",
           timeLabel: "Afternoon → Evening",
-          image: "/destinations/rishikesh.jpg",
-          imageAlt: "Laxman Jhula suspension bridge spanning emerald Ganga River in Rishikesh",
+          image: "/destinations/rishikesh-triveni-ghat.jpg",
+          imageAlt: "Evening Ganga Aarti lamps and prayers at Triveni Ghat",
           activities: [
             "Pickup from Haridwar or Dehradun Airport and riverside hotel check-in.",
             "Experience peaceful evening oil lamps & chants at Triveni Ghat Aarti.",
@@ -1553,8 +1613,8 @@ export function createSeedPackages(): TravelPackage[] {
           title: "Laxman Jhula Walk & Himalayan Foothills",
           timeOfDay: "Morning → Sunset",
           timeLabel: "Morning → Sunset",
-          image: "/destinations/rishikesh.jpg",
-          imageAlt: "Morning light over Rishikesh suspension bridge and mountains",
+          image: "/destinations/rishikesh-laxman-jhula.jpg",
+          imageAlt: "Laxman Jhula suspension bridge spanning the wide Ganga at Rishikesh",
           activities: [
             "Morning river-bank stroll near Laxman Jhula & Ram Jhula pedestrian bridges.",
             "Afternoon scenic drive up toward Kunjapuri hills for panoramic valley air.",
@@ -1569,7 +1629,7 @@ export function createSeedPackages(): TravelPackage[] {
           timeOfDay: "Morning",
           timeLabel: "Morning",
           image: "/destinations/rishikesh.jpg",
-          imageAlt: "Tranquil morning riverbanks in Rishikesh",
+          imageAlt: "Morning light over the Ganga suspension bridge and temples of Rishikesh",
           activities: [
             "Unhurried breakfast along the river terrace.",
             "Private transfer to Haridwar Station or Dehradun Airport.",

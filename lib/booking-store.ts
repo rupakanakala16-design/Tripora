@@ -571,6 +571,202 @@ async function ensureSeedPackagesInSupabase(): Promise<boolean> {
   }
 }
 
+/**
+ * Repairs missing/duplicate itinerary images stored in Supabase or the local
+ * store using the canonical seed package. A stored day or place image is
+ * replaced ONLY when it is missing (empty) or already used by another day /
+ * place in the same itinerary. Valid, unique owner-edited images are always
+ * preserved — even when the day title or place name still matches the seed.
+ * (Title/name matching is used only to pick a repair candidate and, for
+ * days, to adopt the seed alt text when the replaced image is the seed's.)
+ */
+function repairItineraryImages(
+  itinerary: TravelPackage["itinerary"],
+  seedItinerary: TravelPackage["itinerary"] | undefined,
+  seedGallery: string[] | undefined,
+  packageImage: string
+): TravelPackage["itinerary"] {
+  if (!Array.isArray(itinerary) || itinerary.length === 0) return itinerary;
+  const usedDayImages = new Set<string>();
+  const usedPlaceImages = new Set<string>();
+
+  return itinerary.map((day, idx) => {
+    const seedDay = seedItinerary?.[idx];
+    const next: TravelPackage["itinerary"][number] = { ...day };
+
+    let image = typeof day.image === "string" ? day.image.trim() : "";
+    let imageAlt = day.imageAlt;
+    const titleMatchesSeed = Boolean(
+      seedDay && day.title && seedDay.title === day.title
+    );
+    const seedImage =
+      seedDay?.image && seedDay.image.trim() ? seedDay.image.trim() : "";
+    // Owner-edited images win: repair only missing or genuinely duplicated
+    // images, never merely because the seed has a different one for this day.
+    const dayNeedsRepair = !image || usedDayImages.has(image);
+
+    if (dayNeedsRepair) {
+      // Reserve every image a later day may legitimately end up with: its
+      // stored image (owner-edited) AND its canonical seed image (needed
+      // when that later day's stored image is itself missing/duplicate).
+      // A repair here must never steal either kind from a later day.
+      const reservedForLaterDays = new Set<string>();
+      for (const later of itinerary.slice(idx + 1)) {
+        if (later.image?.trim()) reservedForLaterDays.add(later.image.trim());
+      }
+      for (const laterSeed of (seedItinerary || []).slice(idx + 1)) {
+        if (laterSeed.image?.trim())
+          reservedForLaterDays.add(laterSeed.image.trim());
+      }
+      // Limitation: if no candidate is both unused and unreserved, the
+      // original value is left untouched (still empty/duplicate) rather
+      // than silently assigning a duplicate. The seed gallery normally
+      // always has a spare; the booking UI resolver dedupes at display.
+      const seedUsable =
+        Boolean(seedImage) &&
+        !usedDayImages.has(seedImage) &&
+        !reservedForLaterDays.has(seedImage);
+      if (seedUsable) {
+        image = seedImage;
+        if ((titleMatchesSeed || !imageAlt) && seedDay?.imageAlt) {
+          imageAlt = seedDay.imageAlt;
+        }
+        next.image = image;
+        if (imageAlt) next.imageAlt = imageAlt;
+      } else {
+        const fallback = (seedGallery || []).find(
+          (g) =>
+            g &&
+            g.trim() &&
+            !usedDayImages.has(g.trim()) &&
+            !reservedForLaterDays.has(g.trim())
+        );
+        const candidate = fallback?.trim() || seedImage || packageImage;
+        if (
+          candidate &&
+          !usedDayImages.has(candidate) &&
+          !reservedForLaterDays.has(candidate)
+        ) {
+          image = candidate;
+          next.image = image;
+        }
+      }
+    }
+    if (image) usedDayImages.add(image);
+
+    if (Array.isArray(day.places) && day.places.length > 0) {
+      next.places = day.places.map((place, placeIdx) => {
+        const seedPlace = seedDay?.places?.find((p) => p.name === place.name);
+        let placeImage =
+          typeof place.image === "string" ? place.image.trim() : "";
+        let placeAlt = place.imageAlt;
+        const seedPlaceImage =
+          seedPlace?.image && seedPlace.image.trim()
+            ? seedPlace.image.trim()
+            : "";
+        // Same rule as days: preserve valid unique owner images; repair
+        // only missing or genuinely duplicated place images.
+        const placeNeedsRepair =
+          !placeImage || usedPlaceImages.has(placeImage);
+        if (placeNeedsRepair) {
+          // Reserve every image a later place may legitimately end up
+          // with: its stored image AND the seed image of the same-named
+          // seed place (needed when that later place's stored image is
+          // missing, or its whole day's places are missing from storage
+          // and will be copied from the seed). Never steal either kind.
+          const reservedForLaterPlaces = new Set<string>();
+          for (const futurePlace of (day.places || []).slice(placeIdx + 1)) {
+            if (futurePlace.image?.trim())
+              reservedForLaterPlaces.add(futurePlace.image.trim());
+            const futureSeedPlace = seedDay?.places?.find(
+              (p) => p.name === futurePlace.name
+            );
+            if (futureSeedPlace?.image?.trim())
+              reservedForLaterPlaces.add(futureSeedPlace.image.trim());
+          }
+          for (const futurePlace of itinerary
+            .slice(idx + 1)
+            .flatMap((d) => d.places || [])) {
+            if (futurePlace.image?.trim())
+              reservedForLaterPlaces.add(futurePlace.image.trim());
+          }
+          for (const futureSeedDay of (seedItinerary || []).slice(idx + 1)) {
+            for (const futureSeedPlace of futureSeedDay.places || []) {
+              if (futureSeedPlace.image?.trim())
+                reservedForLaterPlaces.add(futureSeedPlace.image.trim());
+            }
+          }
+          // Limitation: if nothing unreserved exists, placeImage keeps its
+          // original value (empty/duplicate) instead of assigning a
+          // duplicate here; the booking UI dedupes/skips at display.
+          const seedUsable =
+            Boolean(seedPlaceImage) &&
+            !usedPlaceImages.has(seedPlaceImage) &&
+            !reservedForLaterPlaces.has(seedPlaceImage);
+          if (seedUsable) {
+            placeImage = seedPlaceImage;
+            if (seedPlace?.imageAlt) placeAlt = seedPlace.imageAlt;
+          } else {
+            const fallback = (seedGallery || []).find(
+              (g) =>
+                g &&
+                g.trim() &&
+                !usedPlaceImages.has(g.trim()) &&
+                !reservedForLaterPlaces.has(g.trim())
+            );
+            if (fallback?.trim()) {
+              placeImage = fallback.trim();
+              if (!placeAlt && seedPlace?.imageAlt)
+                placeAlt = seedPlace.imageAlt;
+            }
+          }
+        }
+        if (placeImage) usedPlaceImages.add(placeImage);
+        if (
+          placeImage === (place.image || "").trim() &&
+          placeAlt === place.imageAlt
+        ) {
+          return place;
+        }
+        return { ...place, image: placeImage, imageAlt: placeAlt };
+      });
+    } else if (seedDay?.places) {
+      // Copying seed places onto a day with none stored: still dedupe
+      // against earlier places so this cannot reintroduce a duplicate.
+      next.places = seedDay.places.map((seedPlace) => {
+        const seedPlaceImage = seedPlace.image?.trim() || "";
+        if (!seedPlaceImage || !usedPlaceImages.has(seedPlaceImage)) {
+          if (seedPlaceImage) usedPlaceImages.add(seedPlaceImage);
+          return seedPlace;
+        }
+        const reservedForLaterPlaces = new Set<string>();
+        for (const later of itinerary.slice(idx + 1)) {
+          for (const p of later.places || []) {
+            if (p.image?.trim()) reservedForLaterPlaces.add(p.image.trim());
+          }
+        }
+        for (const futureSeedDay of (seedItinerary || []).slice(idx + 1)) {
+          for (const p of futureSeedDay.places || []) {
+            if (p.image?.trim()) reservedForLaterPlaces.add(p.image.trim());
+          }
+        }
+        const fallback = (seedGallery || []).find(
+          (g) =>
+            g &&
+            g.trim() &&
+            !usedPlaceImages.has(g.trim()) &&
+            !reservedForLaterPlaces.has(g.trim())
+        );
+        if (!fallback?.trim()) return seedPlace;
+        usedPlaceImages.add(fallback.trim());
+        return { ...seedPlace, image: fallback.trim() };
+      });
+    }
+
+    return next;
+  });
+}
+
 export async function listTravelPackages(
   destinationFilter = "",
   options: { includeUnpublished?: boolean } = {}
@@ -675,10 +871,11 @@ export async function listTravelPackages(
             itinerary:
               Array.isArray(row.itinerary) &&
               row.itinerary.length >= (seed?.itinerary?.length || 0)
-                ? row.itinerary.map((day, idx) =>
-                    !day.places && seed?.itinerary?.[idx]?.places
-                      ? { ...day, places: seed.itinerary[idx].places }
-                      : day
+                ? repairItineraryImages(
+                    row.itinerary,
+                    seed?.itinerary,
+                    seed?.gallery_images,
+                    row.image_url
                   )
                 : seed?.itinerary || (Array.isArray(row.itinerary) ? row.itinerary : []),
             optional_addons: Array.isArray(row.optional_addons) ? row.optional_addons : [],
@@ -723,10 +920,11 @@ export async function listTravelPackages(
                   : [p.image_url]),
           itinerary:
             Array.isArray(p.itinerary) && p.itinerary.length >= (seed?.itinerary?.length || 0)
-              ? p.itinerary.map((day, idx) =>
-                  !day.places && seed?.itinerary?.[idx]?.places
-                    ? { ...day, places: seed.itinerary[idx].places }
-                    : day
+              ? repairItineraryImages(
+                  p.itinerary,
+                  seed?.itinerary,
+                  seed?.gallery_images,
+                  p.image_url
                 )
               : seed?.itinerary || (Array.isArray(p.itinerary) ? p.itinerary : []),
           accommodation_details: p.accommodation_details || "",
