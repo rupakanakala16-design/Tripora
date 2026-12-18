@@ -15,22 +15,15 @@ const nextConfig: NextConfig = {
     ],
   },
   async headers() {
-    const isVercel = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
-    const cspDirectives = [
-      "default-src 'self'",
-      "base-uri 'self'",
+    // Strictly locks down JSON/redirect/binary endpoints handled outside proxy.ts
+    // without duplicating or intersecting page CSP headers.
+    const apiAndAuthFallbackCsp = [
+      "default-src 'none'",
+      "img-src 'self'",
+      "base-uri 'none'",
       "object-src 'none'",
       "frame-ancestors 'none'",
-      "frame-src 'none'",
-      "script-src 'self' 'unsafe-inline'",
-      "style-src 'self' 'unsafe-inline'",
-      "img-src 'self' data: blob: https://*.supabase.co https://*.googleusercontent.com",
-      "font-src 'self' data:",
-      "connect-src 'self' https://*.supabase.co https://accounts.google.com",
-      "media-src 'self' blob:",
-      "worker-src 'self' blob:",
-      "form-action 'self' https://accounts.google.com https://*.supabase.co",
-      ...(isVercel ? ["upgrade-insecure-requests"] : []),
+      "form-action 'none'",
     ].join("; ");
 
     return [
@@ -53,9 +46,23 @@ const nextConfig: NextConfig = {
             key: "Permissions-Policy",
             value: "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
           },
+        ],
+      },
+      {
+        source: "/api/:path*",
+        headers: [
           {
-            key: "Content-Security-Policy-Report-Only",
-            value: cspDirectives,
+            key: "Content-Security-Policy",
+            value: apiAndAuthFallbackCsp,
+          },
+        ],
+      },
+      {
+        source: "/auth/callback",
+        headers: [
+          {
+            key: "Content-Security-Policy",
+            value: apiAndAuthFallbackCsp,
           },
         ],
       },

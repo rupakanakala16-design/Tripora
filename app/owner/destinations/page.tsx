@@ -462,14 +462,14 @@ function OwnerDestinationsContent({ onUnauthorized }: { onUnauthorized: () => vo
               {/* Destination Photograph Upload */}
               <div className="sm:col-span-2 space-y-2">
                 <label className="block font-mono uppercase text-[#E8CBD8]">
-                  Destination Photograph (Upload JPEG/PNG/WebP max 5MB or URL)
+                  Destination Photograph (Upload JPEG/PNG/WebP max 5MB, local /path, or Supabase Storage URL)
                 </label>
                 <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center">
                   <input
                     type="text"
                     value={form.image_url}
                     onChange={(e) => setForm({ ...form, image_url: e.target.value })}
-                    placeholder="/destinations/... or https://..."
+                    placeholder="/destinations/... or Supabase Storage URL"
                     className="flex-1 w-full rounded-xl bg-black/50 border border-white/20 px-3.5 py-2.5 text-xs text-[#FFFDFE] font-mono"
                   />
                   <label className="px-4 py-2.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-[#FF9FC7]/40 text-xs font-mono uppercase text-[#FFD1E3] cursor-pointer whitespace-nowrap">

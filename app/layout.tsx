@@ -23,6 +23,8 @@ const geistMono = Geist_Mono({
   display: "swap",
 });
 
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: "TRIPORA — Cinematic AI-Powered Travel Experiences",
   description:

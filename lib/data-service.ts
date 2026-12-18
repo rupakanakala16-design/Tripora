@@ -103,13 +103,47 @@ export function isValidUuid(value: unknown): value is string {
   );
 }
 
+/**
+ * Validates destination and package image locations against Tripora's supported origins
+ * (matching CSP `img-src` and `next.config.ts` `images.remotePatterns`):
+ * 1. Local app paths starting with a single `/` (e.g. `/destinations/...`, `/api/media/...`).
+ * 2. HTTPS Supabase Storage public object URLs (`https://*.supabase.co/storage/v1/object/public/...`,
+ *    or the configured `NEXT_PUBLIC_SUPABASE_URL` / `SUPABASE_URL` origin).
+ */
 export function isSafeImageUrlOrPath(url: string): boolean {
   const trimmed = url.trim();
   if (!trimmed) return false;
-  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return true;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//") && !trimmed.includes("\\")) {
+    return true;
+  }
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
+    if (parsed.protocol !== "https:") return false;
+
+    const hostname = parsed.hostname.toLowerCase();
+    const isSupabasePublicStorage =
+      hostname.endsWith(".supabase.co") &&
+      hostname.length > ".supabase.co".length &&
+      parsed.pathname.startsWith("/storage/v1/object/public/");
+
+    if (isSupabasePublicStorage) return true;
+
+    const configuredSupabase = (
+      process.env.NEXT_PUBLIC_SUPABASE_URL ||
+      process.env.SUPABASE_URL ||
+      ""
+    ).trim();
+    if (configuredSupabase) {
+      const configuredHost = new URL(configuredSupabase).hostname.toLowerCase();
+      if (
+        hostname === configuredHost &&
+        parsed.pathname.startsWith("/storage/v1/object/public/")
+      ) {
+        return true;
+      }
+    }
+
+    return false;
   } catch {
     return false;
   }
